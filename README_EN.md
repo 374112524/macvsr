@@ -185,10 +185,10 @@ If you use VSR Studio / RelayVSR in your research or product, please cite:
 
 ```bibtex
 @software{vsrstudio2026,
-  author = {Your Name},
+  author = {374112524},
   title = {VSR Studio: RelayVSR + SeedVR2 + Apple HQ4 Video Super Resolution Workstation},
   year = {2026},
-  url = {https://github.com/your-username/relayvsr},
+  url = {https://github.com/374112524/macvsr},
   version = {1.0.0}
 }
 ```

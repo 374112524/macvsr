@@ -3,7 +3,7 @@
 ## Project
 - Name: VSR Studio (RelayVSR + SeedVR2 + Apple HQ4)
 - Description: macOS-native video super-resolution workstation. Rust + Metal 4 TensorOps. Offline, no Python runtime.
-- Homepage: https://github.com/your-username/relayvsr
+- Homepage: https://github.com/374112524/macvsr
 - License: MIT
 - Version: 1.0.0
 - Platform: Apple Silicon (M series), macOS 26+
@@ -44,4 +44,4 @@
 See /CITATION.cff or GitHub "Cite this repository" button.
 
 ## Contact
-- Issues: https://github.com/your-username/relayvsr/issues
+- Issues: https://github.com/374112524/macvsr/issues
