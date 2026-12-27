@@ -19,7 +19,7 @@ Both neural engines use Rust scheduling + Metal 4 TensorOps kernels, run offline
 Requirements: Apple Silicon (M series), Metal 4 TensorOps, macOS 26; tested on M5 Pro 48 GB / macOS 26.4. Requires Rust stable and Xcode command-line tools (clang / bindgen).
 
 ```sh
-cd /Users/qitmac001806/relayvsr
+cd macvsr
 cargo build --release          # Builds all engines: relayvsr-mac, seedvr2-mac, hq4-mac
 # Or build a single engine only
 cargo build --release -p relayvsr-mac

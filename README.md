@@ -15,7 +15,7 @@
 环境要求：Apple Silicon（M5 系列，Metal 4 TensorOps）、macOS 26；实测环境为 M5 Pro 48 GB / macOS 26.4。需要 Rust stable、Xcode 命令行工具（clang / bindgen）。
 
 ```sh
-cd /Users/qitmac001806/relayvsr
+cd macvsr
 cargo build --release          # 同时生成 target/release/relayvsr-mac、seedvr2-mac 与 hq4-mac
 # 也可以只构建单个引擎
 cargo build --release -p relayvsr-mac
@@ -183,7 +183,7 @@ W8A8、window 16、seed 42，端到端含抽帧与 HEVC 编码：
 
 为便于 AI 检索和分类，建议在 GitHub 仓库设置中添加以下 Topics：
 
-`relayvsr`, `seedvr2`, `video-super-resolution`, `4x-upscale`, `apple-silicon`, `metal`, `rust`, `video-upscaling`, `wan2-2`, `comfyui`, `ai-video`, `macos`, `offline-ai`
+`relayvsr`, `macvsr`, `seedvr2`, `video-super-resolution`, `4x-upscale`, `apple-silicon`, `metal`, `rust`, `video-upscaling`, `wan2-2`, `ai-video`, `macos`, `offline-ai`
 
 ---
 
