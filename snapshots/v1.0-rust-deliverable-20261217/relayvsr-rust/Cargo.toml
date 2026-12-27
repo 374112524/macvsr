@@ -1,0 +1,42 @@
+[package]
+name = "relayvsr-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+build = "build.rs"
+
+[[bin]]
+name = "relayvsr-rust"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[profile.bench]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSDictionary", "NSError", "NSObject"] }
+objc2-metal = { version = "0.3", features = [
+    "MTLDevice",
+    "MTLCommandQueue",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLComputeCommandEncoder",
+    "MTLComputePipeline",
+    "MTLBuffer",
+    "MTLLibrary",
+    "MTLResource",
+    "MTLAllocation",
+    "MTLTypes",
+] }
+
+[build-dependencies]
+bindgen = "0.72"

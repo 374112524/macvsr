@@ -1,0 +1,5 @@
+# RelayVSR Rust 自检 golden（RVS_RAW_OUT RGB24，固定 noise=seed4242 Python gaussian）
+# 生成环境：Apple M5 Pro / macOS 26.4 / build.rs vendored shader。
+# 这些 hash 用于同机回归；不同 GPU 后端可能有 1 LSB 级差异。
+88ffa3ccaf798f38d69a85b5472d98fc3132afc987e718957e964c746129c03d  w8a8_320_16f
+2d7658f82c89a07d5722171b444e17d95cd73746121f603ab7a6104ef664b398  bf16_320_1f

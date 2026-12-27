@@ -1,0 +1,100 @@
+#!/bin/zsh
+# relayvsr — RelayVSR x4 video super-resolution (MLX, Apple Silicon) as a standalone CLI.
+# Usage: relayvsr <in.mp4|mov|mkv> [out.mp4] [--scale 2|4] [--crf N] [--batch]
+#                 [--gen-dtype bf16|fp32] [--dec-dtype fp16|bf16|fp32] [--window N] [--keep-frames]
+# Default path is STREAMING: ffmpeg decode -> RelayVSRStream (one frame in, one frame out,
+# output lags <= window-1 frames) -> HEVC encode, then the source audio track is remuxed in.
+# --batch uses the PNG frame-directory path instead (slower to disk, but gives --crf control).
+set -u
+
+HOME_DIR="/Users/qitmac001806/relayvsr"
+BIN="$HOME_DIR/mlx-relayvsr-swift/.build/out/Products/Release/relayvsr-smoke"
+WEIGHTS="$HOME_DIR/weights"
+FF="/opt/homebrew/bin/ffmpeg"
+
+in="" out="" scale=4 crf=18 gen=bf16 dec="" window="" batch=no keep=no
+while (( $# )); do
+  case "$1" in
+    --scale) shift; scale="$1";;
+    --crf) shift; crf="$1";;
+    --gen-dtype) shift; gen="$1";;
+    --dec-dtype) shift; dec="$1";;
+    --window) shift; window="$1";;
+    --batch) batch=yes;;
+    --keep-frames) keep=yes;;
+    -h|--help) sed -n '2,7p' "$0"; exit 0;;
+    *) if [[ -z $in ]]; then in="$1"; elif [[ -z $out ]]; then out="$1"; else echo "extra arg: $1" >&2; exit 2; fi;;
+  esac
+  shift
+done
+
+[[ -n $in ]] || { echo "usage: relayvsr <in> [out.mp4] [--scale 2|4] [--batch]" >&2; exit 2; }
+[[ -f $in ]] || { echo "input not found: $in" >&2; exit 2; }
+[[ -x $BIN ]] || { echo "binary missing: $BIN (rebuild: cd $HOME_DIR/mlx-relayvsr-swift && swift build -c release --build-system swiftbuild --product relayvsr-smoke)" >&2; exit 2; }
+[[ -f $WEIGHTS/generator_bf16.safetensors ]] || { echo "weights missing in $WEIGHTS" >&2; exit 2; }
+[[ -n $dec ]] || { [[ $gen == bf16 ]] && dec=fp16 || dec=$gen; }
+out="${out:-${${in:r}_x${scale}.mp4}}"
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/relayvsr.XXXXXX")"
+cleanup() { [[ $keep == yes ]] || rm -rf "$work"; }
+trap cleanup EXIT
+
+# AVFoundation (engine path) cannot demux mkv; the PNG path needs ffmpeg anyway. Remux once when batch mode.
+src="$in"
+if [[ $batch == no && ${in:e} == mkv ]]; then
+  echo "[relayvsr] mkv -> mp4 remux (AVFoundation cannot read matroska)"
+  src="$work/src.mp4"
+  $FF -hide_banner -loglevel error -y -i "$in" -c copy "$src"
+fi
+
+if [[ $batch == no ]]; then
+  echo "[relayvsr] streaming path: AVFoundation decode -> RelayVSRStream x${scale} -> HEVC"
+  eng_args=(engine "$src" "$work/silent.mp4" "$WEIGHTS" --scale "$scale")
+  [[ $gen == fp32 ]] && eng_args+=(--fp32)
+  [[ -n $window ]] && eng_args+=(--window "$window")
+  $BIN "${eng_args[@]}" > "$work/engine.log" 2>&1 || { cat "$work/engine.log" >&2; exit 1; }
+  tail -2 "$work/engine.log"
+  # remux the source audio track (VideoUpscaleResponse carries video only)
+  if $FF -hide_banner -i "$in" 2>&1 | grep -q 'Stream.*Audio'; then
+    $FF -hide_banner -loglevel error -y -i "$work/silent.mp4" -i "$in" \
+      -map 0:v -map 1:a -c:v copy -c:a copy -shortest "$out"
+  else
+    cp "$work/silent.mp4" "$out"
+  fi
+  echo "[relayvsr] done: $out"
+  exit 0
+fi
+
+# ---- batch path: PNG frames, full quality control ----
+lr="$work/lr" sr="$work/sr"
+mkdir -p "$lr" "$sr"
+src_fps="$($FF -i "$in" 2>&1 | grep -m1 -oE '[0-9.]+ fps' | cut -d' ' -f1)"
+[[ -n $src_fps ]] || { echo "no video stream in $in" >&2; exit 2; }
+echo "[relayvsr] decode frames -> $lr"
+$FF -hide_banner -loglevel error -i "$in" -fps_mode passthrough "$work/lr/f_%05d.png"
+n=$(ls "$work/lr" | wc -l | tr -d ' ')
+echo "[relayvsr] $n frames, batch x${scale} (gen=$gen dec=$dec window=${window:-default})"
+
+run_args=(run "$work/lr" "$sr" "$WEIGHTS" --dtype "$gen" --dec-dtype "$dec")
+# note: the frame-directory runner is always x4; --scale 2 is post-downsampled here
+$BIN "${run_args[@]}"
+
+if [[ $scale == 2 ]]; then
+  mkdir -p "$work/sr2"
+  $FF -hide_banner -loglevel error -y -framerate "$src_fps" -i "$work/sr/f_%05d.png" \
+    -vf "scale=iw/2:ih/2" "$work/sr2/f_%05d.png"
+  srcdir="$work/sr2"
+else
+  srcdir="$work/sr"
+fi
+echo "[relayvsr] encode -> $out (${src_fps} fps, crf $crf)"
+audio=()
+if $FF -hide_banner -i "$in" 2>&1 | grep -q 'Stream.*Audio'; then
+  audio=(-i "$in" -map 1:a -c:a copy -shortest)
+fi
+$FF -hide_banner -loglevel error -y -framerate "$src_fps" -i "$srcdir/f_%05d.png" \
+  "${audio[@]}" -c:v libx265 -crf "$crf" -tag:v hvc1 -pix_fmt yuv420p \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 "$out"
+echo "[relayvsr] done: $out"
+if [[ $keep == yes ]]; then echo "[relayvsr] frames kept in $work"; fi
+exit 0

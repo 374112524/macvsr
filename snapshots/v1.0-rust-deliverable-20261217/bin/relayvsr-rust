@@ -1,0 +1,123 @@
+#!/bin/zsh
+# relayvsr-rust — RelayVSR x4 video super-resolution (Rust scheduler + C11/Metal backend).
+# Usage:
+#   relayvsr-rust <in.mp4|mov|mkv|framesDir> [out.mp4|outDir] [--gen w8a8|bf16] [--window N]
+#                 [--crf N] [--seed S] [--noise file.f32] [--scale 4|2] [--keep] [--weights dir]
+#                 [--png-io]  (fallback: PNG frames between engine and ffmpeg; default is raw RGB24)
+#                 [--fast]    (with --scale 2: downsample input 2x first, direct 2x output)
+#                 [--shader path]  (override the build-generated MSL shader)
+set -u
+
+ROOT="${0:A:h:h}"
+BIN="$ROOT/relayvsr-rust/target/release/relayvsr-rust"
+WEIGHTS="${RELAYVSR_WEIGHTS:-$ROOT/weights}"
+FF="/opt/homebrew/bin/ffmpeg"
+PROBE="/opt/homebrew/bin/ffprobe"
+
+in="" out="" gen="w8a8" window=16 crf=18 seed=42 noise="" scale=4 keep=no png_io=no fast=no shader=""
+while (( $# )); do
+  case "$1" in
+    --gen) shift; gen="$1";;
+    --window) shift; window="$1";;
+    --crf) shift; crf="$1";;
+    --seed) shift; seed="$1";;
+    --noise) shift; noise="$1";;
+    --scale) shift; scale="$1";;
+    --weights) shift; WEIGHTS="$1";;
+    --shader) shift; shader="$1";;
+    --keep) keep=yes;;
+    --png-io) png_io=yes;;
+    --fast) fast=yes;;
+    -h|--help) sed -n '2,8p' "$0"; exit 0;;
+    *) if [[ -z $in ]]; then in="$1"; elif [[ -z $out ]]; then out="$1"; else echo "extra arg: $1" >&2; exit 2; fi;;
+  esac
+  shift
+done
+[[ -n $in ]] || { echo "usage: relayvsr-rust <in> [out] [--gen w8a8|bf16] [--window N]" >&2; exit 2; }
+[[ -e $in ]] || { echo "input not found: $in" >&2; exit 2; }
+[[ -x $BIN ]] || { echo "binary missing: $BIN (run: cd $ROOT/relayvsr-rust && cargo build --release)" >&2; exit 2; }
+[[ -f $WEIGHTS/generator_bf16.safetensors ]] || { echo "weights missing in $WEIGHTS" >&2; exit 2; }
+
+# Engine args builder; shader env only set when explicitly overridden.
+eargs=()
+build_eargs() {
+  eargs=("$in_dir" "$out_dir" "$WEIGHTS" --gen "$gen" --window "$window" --seed "$seed")
+  [[ -n $noise ]] && eargs+=(--noise "$noise")
+  [[ -n $shader ]] && eargs+=(--shader "$shader")
+}
+
+if [[ -d $in ]]; then
+  [[ -n $out ]] || { echo "output directory required for frame-directory input" >&2; exit 2; }
+  in_dir="$in" out_dir="$out"; build_eargs
+  "$BIN" "${eargs[@]}"
+  exit $?
+fi
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/relayvsr-rust.XXXXXX")"
+cleanup() { [[ $keep == yes ]] || rm -rf "$work"; }
+trap cleanup EXIT
+lr="$work/lr"; sr="$work/sr"
+mkdir -p "$lr" "$sr"
+
+fps="$($PROBE -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 "$in" | head -1)"
+[[ -n $fps ]] || { echo "no video stream in $in" >&2; exit 2; }
+# --fast with --scale 2: halve LR input so the 4x engine directly emits 2x (token count /4).
+if [[ $fast == yes && $scale == 2 ]]; then
+  decode_vf=(-vf "scale=iw/2:ih/2:flags=bicubic")
+  echo "[relayvsr-rust] fast 2x: decode frames at half resolution"
+else
+  decode_vf=()
+fi
+echo "[relayvsr-rust] decode frames -> $lr"
+$FF -hide_banner -loglevel error -i "$in" "${decode_vf[@]}" -fps_mode passthrough "$lr/f_%05d.png" || exit 1
+nframes=$(ls "$lr" | wc -l | tr -d ' ')
+echo "[relayvsr-rust] run (gen=$gen window=$window scale=$scale, $nframes frames)"
+
+# Output side: rawvideo by default; --png-io falls back to per-frame PNG.
+srcdir="$sr"; encode_in=(); vfilter=()
+in_dir="$lr" out_dir="$sr"
+if [[ $png_io == no ]]; then
+  W="$($PROBE -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$in" | head -1)"
+  H="$($PROBE -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$in" | head -1)"
+  raw="$work/sr.raw"
+  export RVS_RAW_OUT="$raw"
+  build_eargs
+  "$BIN" "${eargs[@]}" || exit 1
+  unset RVS_RAW_OUT
+  # Engine emits x4 of its input: normal WxH->4Wx4H (downscale for scale 2);
+  # fast W/2xH/2->2Wx2H already.
+  if [[ $fast == yes && $scale == 2 ]]; then
+    OW=$((W * 2)); OH=$((H * 2))
+  else
+    OW=$((W * 4)); OH=$((H * 4))
+  fi
+  encode_in=(-f rawvideo -pix_fmt rgb24 -s "${OW}x${OH}" -framerate "$fps" -i "$raw")
+  [[ $scale == 2 && $fast == no ]] && vfilter=(-vf "scale=iw/2:ih/2")
+else
+  build_eargs
+  "$BIN" "${eargs[@]}" || exit 1
+  if [[ $scale == 2 && $fast == no ]]; then
+    src2="$work/sr2"; mkdir -p "$src2"
+    for f in "$sr"/*.png; do
+      $FF -hide_banner -loglevel error -y -i "$f" -vf "scale=iw/2:ih/2" "$src2/${f:t}" || exit 1
+    done
+    srcdir="$src2"
+  fi
+  encode_in=(-framerate "$fps" -i "$srcdir/f_%05d.png")
+fi
+
+if [[ -z $out ]]; then
+  base="${in:e}"; stem="${in:r}"
+  out="${stem}_x${scale}_r.${base}"
+fi
+audio=()
+if $PROBE -v error -select_streams a:0 -show_entries stream=index -of csv=p=0 "$in" | grep -q .; then
+  audio=(-i "$in" -map 0:v -map 1:a -c:a copy -shortest)
+fi
+echo "[relayvsr-rust] encode -> $out (crf $crf)"
+$FF -hide_banner -loglevel error -y "${encode_in[@]}" \
+  "${audio[@]}" "${vfilter[@]}" -c:v libx265 -crf "$crf" -tag:v hvc1 -pix_fmt yuv420p \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 "$out" || exit 1
+echo "[relayvsr-rust] done: $out"
+[[ $keep == yes ]] && echo "[relayvsr-rust] frames kept in $work"
+exit 0

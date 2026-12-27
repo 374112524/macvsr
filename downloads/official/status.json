@@ -1,0 +1,21 @@
+{
+  "updated": "2026-12-26 04:57:08",
+  "files": [
+    {
+      "path": "relayvsr_x4_int8_convrot.safetensors",
+      "size": 5164179952,
+      "expected": 5164179952,
+      "pct": 100.0,
+      "sha256": "21303b3c5f9ab4e1fd3fe00df5dd2e0b343f0cf2e3d269e03a9872000a313a2e",
+      "done": true
+    },
+    {
+      "path": "relayvsr_x2_lightx2v_int8_convrot.safetensors",
+      "size": 5163295248,
+      "expected": 5163295248,
+      "pct": 100.0,
+      "sha256": "240e75e0c17cf2845d559b25254a230ff7458f81449d7a8c5e7e3fb8275c7b3c",
+      "done": true
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["relayvsr-rust", "seedvr2-rust", "hq4-rust", "ffmpeg-rust"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[profile.bench]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# Offline environment: serde/serde_derive are only referenced by upstream
+# serde_json/serde_core target-specific `cfg(any())` deps and never compiled.
+[patch.crates-io]
+serde = { path = "vendor/serde" }
+serde_derive = { path = "vendor/serde_derive" }

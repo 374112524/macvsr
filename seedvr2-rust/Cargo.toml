@@ -1,0 +1,32 @@
+[package]
+name = "seedvr2-mac"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+build = "build.rs"
+
+[[bin]]
+name = "seedvr2-mac"
+path = "src/main.rs"
+
+[dependencies]
+ffmpeg-embed = { path = "../ffmpeg-rust" }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSDictionary", "NSError", "NSObject"] }
+objc2-metal = { version = "0.3", features = [
+    "MTLDevice",
+    "MTLCommandQueue",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLComputeCommandEncoder",
+    "MTLComputePipeline",
+    "MTLBuffer",
+    "MTLLibrary",
+    "MTLResource",
+    "MTLAllocation",
+    "MTLTypes",
+    "block2",
+] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "tiff", "webp"] }
+serde_json = "1"
+libc = "0.2"

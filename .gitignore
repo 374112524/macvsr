@@ -1,0 +1,70 @@
+# RelayVSR / VSR Studio — Git ignore
+
+# 大模型权重（不提交到 Git，通过脚本或 App 下载）
+weights/
+*.safetensors
+*.ckpt
+*.pth
+*.bin
+*.onnx
+*.pt
+*.mlmodelc
+
+# 构建产物
+target/
+**/target/
+dist/
+*.dmg
+*.pkg
+*.zip
+*.app/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Python / 脚本缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# Rust
+*.rs.bak
+Cargo.lock.old
+
+# 日志
+*.log
+*.logfile
+
+# 环境变量
+.env
+.env.local
+
+# 缓存
+~/Library/Caches/VSRStudio/
+
+# WorkBuddy 内部文件（非项目源码，不上传到 GitHub）
+.workbuddy/
+.workbuddy-ai/
+**/.workbuddy/
+**/.workbuddy-ai/
+
+# 测试二进制与样本文件（本地验证用，不随仓库分发）
+test_*.png
+test_*.mp4
+test_*.rgb
+test_frames/
+
+# 大二进制包与已编译产物
+vendor/ffmpeg-darwin-arm64.tar.gz
+bin/hq4
+bin/seedvr2
+bin/vsr
+snapshots/**/*.tar.gz
+snapshots/**/build/
+snapshots/**/*.baseline
+
+# SeedVR2 日志
+seedvr2-rust/logfile

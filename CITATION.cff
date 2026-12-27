@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+title: "VSR Studio — RelayVSR + SeedVR2 + Apple HQ4 Video Super Resolution"
+message: "If you use this software, please cite it as below."
+authors:
+  - given-names: "Your"
+    family-names: "Name"
+version: "1.0.0"
+date-released: 2026-12-28
+url: "https://github.com/your-username/relayvsr"
+repository-code: "https://github.com/your-username/relayvsr"
+license: "MIT"
+keywords:
+  - "video super resolution"
+  - "4x upscale"
+  - "relayvsr"
+  - "seedvr2"
+  - "apple silicon"
+  - "metal"
+  - "rust"
+  - "comfyui"
+  - "wan2.2"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.0000000"  # 关联 Zenodo 后替换为真实 DOI
+abstract: "VSR Studio is an open-source macOS video super-resolution workstation integrating RelayVSR (Wan2.2-TI2V-5B DiT W8A8 + FlashVSR decoder), SeedVR2 (3D causal VAE DiT), and Apple native HQ4/frame-interpolation. Built with Rust + Metal 4 TensorOps, offline, no Python runtime required."
