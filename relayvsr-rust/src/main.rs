@@ -119,7 +119,7 @@ fn models_root() -> PathBuf {
 }
 
 fn has_weights(dir: &Path) -> bool {
-    dir.join("generator_w8a8.safetensors").is_file()
+    gen_model::default_w8_path(dir).is_file()
         || dir.join("generator_bf16.safetensors").is_file()
 }
 
@@ -354,12 +354,12 @@ fn parse_args() -> Result<Options, String> {
         weights_arg.unwrap_or_else(|| default_weights_dir(4))
     };
     if !native {
-        let have_w8 = weights.join("generator_w8a8.safetensors").is_file();
+        let have_w8 = gen_model::default_w8_path(&weights).is_file();
         let have_bf16 = weights.join("generator_bf16.safetensors").is_file();
         if w8 {
             if !have_w8 && !have_bf16 {
                 return Err(format!(
-                    "weights missing in {} (need generator_w8a8.safetensors or generator_bf16.safetensors)",
+                    "weights missing in {} (need generator_w8a8.safetensors / generator_*convrot*.safetensors or generator_bf16.safetensors)",
                     weights.display()
                 ));
             }
@@ -700,7 +700,10 @@ fn run_frames(
     eprintln!("[rvs] frames loaded ({:.2}s)", t_load.elapsed().as_secs_f64());
     let (w, h) = (frames[0].w, frames[0].h);
     let hp = round_up(h, 8); let wp = round_up(w, 8);
-    let rscale = gen_model::rvs_scale() as usize;
+    // Engine::new sets RVS_SCALE from these same options; compute the output
+    // size from options here (reading RVS_SCALE before Engine::new would miss
+    // --scale 2 / --upmode and fall back to 4x).
+    let rscale = if o.upmode == "native" { o.scale as usize } else { 4 };
     let out_h = h * rscale; let out_w = w * rscale;
     if !image::ensure_dir(output_dir) {
         return Err(format!("cannot create {}", output_dir.display()));

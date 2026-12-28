@@ -9,21 +9,29 @@
 - Platform: Apple Silicon (M series), macOS 26+
 
 ## Key Directories
-- /README.md — 项目总览，中文，快速构建与使用（中英对照建议）
-- /README_EN.md — 英文 README（建议补充）
+- /README.md — 项目总览（中文），构建、使用、性能基准、引用方式
+- /README_EN.md — 英文完整版 README
 - /CITATION.cff — 引用元数据（GitHub 自动生成 "Cite this repository" 按钮）
 - /LICENSE — MIT 许可证
 - /Cargo.toml — 统一 Cargo workspace 定义
 - /Cargo.lock — 锁定依赖版本
-- /relayvsr-rust/ — RelayVSR 引擎、SwiftUI App、打包脚本
+- /relayvsr-rust/ — RelayVSR 引擎、SwiftUI App、打包脚本、OPTIMIZATION.md
 - /seedvr2-rust/ — SeedVR2 引擎（任意分辨率视频/图像恢复）
 - /hq4-rust/ — Apple 原生 HQ4 / 插帧独立 CLI
 - /ffmpeg-rust/ — 内嵌 ffmpeg/ffprobe
 - /bin/ — vsr 统一入口、seedvr2、hq4 启动器
-- /weights/ — RelayVSR 本地权重（不随仓库分发，约 15 GB）
+- /docs/index.md — 文档索引
 - /vendor/ — 离线构建用的 serde/serde_derive 占位 patch
 - /ref/ — RelayVSR 独立 PyTorch 参考实现（数值 oracle）
-- /docs/ — 建议补充的架构与优化文档
+- /snapshots/ — 历史归档（含已移除的 C 参考引擎最终归档）
+
+## Core Files
+- /relayvsr-rust/src/main.rs — CLI 参数解析、Engine 初始化、入口
+- /relayvsr-rust/src/gen_model.rs — 生成器权重加载、ConvRot 自动检测 (`default_w8_path`)
+- /relayvsr-rust/src/media.rs — 视频抽帧、FIFO 流式编码、单次 ffprobe (`probe_video_info`)
+- /relayvsr-rust/src/decoder.rs / decoder_model.rs — FlashVSR 解码器
+- /relayvsr-rust/src/ops.rs / metal.rs / shaders/rvs_kernels.metal — Metal 4 TensorOps 内核
+- /relayvsr-rust/OPTIMIZATION.md — 内核与管线优化历史（含 A/B 基准数据）
 
 ## Core Binaries
 - relayvsr-mac — RelayVSR 4×/2× 视频超分 CLI
@@ -37,8 +45,16 @@
 - `cargo build --release --offline` — 离线构建
 
 ## Weights (not in Git)
-- RelayVSR: ~/VSRStudio/models/RelayVSR/ (generator_w8a8.safetensors ~4.6 GB, generator_bf16.safetensors ~9.3 GB, decoder_fp32.safetensors, prompt_bf16.safetensors)
-- SeedVR2: ~/VSRStudio/models/SeedVR2/seedvr2-3b-8bit/
+- Unified root: `~/VSRStudio/models` (override via `VSR_MODELS_DIR`)
+- RelayVSR x4: `~/VSRStudio/models/RelayVSR/` — `generator_x4_convrot.safetensors` (ConvRot pre-rotated INT8, ~4.6 GB; legacy `generator_w8a8.safetensors` also accepted), `generator_bf16.safetensors` (~9.3 GB), `decoder_fp32.safetensors`, `prompt_bf16.safetensors`
+- RelayVSR true 2×: `~/VSRStudio/models/RelayVSR_x2/` — `generator_x2_convrot.safetensors` (`--scale 2`)
+- SeedVR2: `~/VSRStudio/models/SeedVR2/seedvr2-3b-8bit/`
+- `--no-convrot` / `RVS_NO_CONVROT=1` disables ConvRot auto-detection
+
+## Recent Optimizations (2026-12-28)
+- ConvRot auto-detection: `default_w8_path` picks `*convrot*.safetensors` and auto-enables ConvRot
+- x2 streaming encode pipeline: `mkfifo` + parallel x265 encoder, low-latency `-x265-params rc-lookahead=4:bframes=2` (override via `RVS_X265_PARAMS`), single `probe_video_info` ffprobe call
+- Wall-clock improvement for x2: -10% (5.13s → 4.62s median, 480×854 24f), -13% (1.47s → 1.28s, 320×320 16f); output raw bit-identical
 
 ## Citation
 See /CITATION.cff or GitHub "Cite this repository" button.

@@ -765,3 +765,21 @@ RVS_SCALE=2 RVS_CONVROT=1 ./target/release/relayvsr-rust <lrDir> <outDir> "$W2" 
   - `gen_model.rs` `load`：w8 权重文件名含 "convrot" 时自动 `set_var("RVS_CONVROT", "1")`。
   - `main.rs`：`Options` 新增 `convrot: bool`（默认 `true`）；CLI 新增 `--no-convrot`；`Engine::new` 中 `convrot=false` 时设置 `RVS_NO_CONVROT=1`。
 - **验证**：selftest 10/10 PASS（非 convrot weights 结果不变）；x4 convrot weights 无需 `RVS_CONVROT=1` 即自动开启，输出与显式设 `RVS_CONVROT=1` bit-identical（PSNR=inf）；`--no-convrot`/`RVS_NO_CONVROT=1` 能关闭，gen 0.60s→0.52s（少旋转开销）。
+
+### 9.7 x2 速度优化：流式编码管线（2026-12-28）
+**背景**：x2 真 2× 在 480×854 24f 下引擎主耗时 gen 2.0s + dec 2.05s + cond 0.13s + 权重加载 0.5s，GPU 内核侧与 x4 同效率（int8 GEMM ~29–30 TOPS ≈ 隔离峰值 46.3 的 65%；decoder attention ~18 TFLOPS ≈ f16 峰值 26 的 70%），bit-exact 内核空间与 x4 一样已收敛；但墙钟里 ffmpeg 抽帧/编码（x265 0.45s）+ 4 次 ffprobe 启动（~0.1s）是串行在引擎前后的纯 CPU 开销。
+
+**改动（`src/media.rs`）**：
+- **流式编码**：默认 rawvideo 路径不再先写临时 `sr.raw` 再编码，而是 `mkfifo` 一个 FIFO，先 spawn `ffmpeg` 编码器从 FIFO 读 raw RGB24，引擎 `Emitter` 直接把帧写入 FIFO → GPU 推理与 x265 编码并行；编码失败/引擎失败均正确回收子进程。
+- **x265 低延迟参数**：默认追加 `-x265-params rc-lookahead=4:bframes=2`（否则 x265 缓冲 ~20 帧 lookahead，EOF 时一次性 flush 0.35s，等于没藏住）；可用 `RVS_X265_PARAMS` 覆盖。同 CRF 下码率 +1.2%（测试片 764,783 → 774,131 B），编码输出仍逐字节确定。
+- **单次 ffprobe**：fps/宽高/音轨从 4 次 ffprobe 调用合并为 1 次（`probe_video_info`）。
+- png-io 路径保持原逻辑，同样应用默认 x265 参数；`--upmode 4x-down` / `--fast` 流式路径与 `-vf scale=iw/2:ih/2` 兼容（已验证输出 960×1708）。
+
+**A/B（同机交替 3 轮，`/usr/bin/time -p`，480×854 24f `--scale 2` 默认）**：
+| 指标 | 基线 | 优化后 | 变化 |
+|---|---|---|---|
+| 墙钟（3 轮） | 6.02 / 5.03 / 5.13 s（中位 5.13） | 4.61 / 4.62 / 4.68 s（中位 4.62） | **-10%** |
+| 吞吐 | 4.68 fps | **5.19 fps** | +11% |
+| 320×320 16f 墙钟（3 轮） | 1.46–1.50 s（中位 1.47） | 1.28–1.29 s | **-13%**（12.5 fps vs 10.9 fps） |
+
+引擎内部耗时不变（gen/dec 与基线一致），省下的全部是编码/探测的串行 CPU 开销；输出 raw 逐字节一致（mp4 在默认参数下与旧版同 hash，仅 x265 参数改变后 bitstream 略异、画面内容不变）。

@@ -56,7 +56,7 @@ cargo build --release -p hq4-mac
   RelayVSR/                      # generator_w8a8 / generator_bf16 / decoder_fp32 / prompt_bf16
   SeedVR2/seedvr2-3b-8bit/       # transformer/、vae/ 等
 ```
-- **RelayVSR**：默认 `<根目录>/RelayVSR`（或 `--weights` / `RELAYVSR_WEIGHTS`），需要 `generator_w8a8.safetensors`（4.6 GB）或 `generator_bf16.safetensors`（9.3 GB）、`decoder_fp32.safetensors`、`prompt_bf16.safetensors`。命令行下载：`relayvsr-mac --download-weights --weights <根目录>/RelayVSR`（从 `kopper/RelayVSR` 镜像下载并生成 W8A8）；旧版路径仍然兼容回退。
+- **RelayVSR**：默认 `<根目录>/RelayVSR`（x4，或 `--weights` / `RELAYVSR_WEIGHTS`）与 `<根目录>/RelayVSR_x2`（`--scale 2` 真 2×），需要 `generator_x4_convrot.safetensors` / `generator_x2_convrot.safetensors`（ConvRot 预旋转 INT8，约 4.6 GB，默认自动开启 ConvRot；也兼容旧的 `generator_w8a8.safetensors`）或 `generator_bf16.safetensors`（9.3 GB）、`decoder_fp32.safetensors`、`prompt_bf16.safetensors`。命令行下载：`relayvsr-mac --download-weights --weights <根目录>/RelayVSR`（从 `kopper/RelayVSR` 镜像下载并生成 W8A8）；旧版路径仍然兼容回退。
 - **SeedVR2**：默认 `<根目录>/SeedVR2/seedvr2-3b-8bit`，可通过 `--model/-m` 指定模型目录、别名（`seedvr2-3b` / `seedvr2-7b` / `seedvr2-7b-sharp`）或 Hugging Face 仓库；支持 `--quantize 3|4|5|6|8`。命令行下载：`seedvr2-mac --download-model --model AbstractFramework/seedvr2-3b-8bit`。
 
 ## RelayVSR 使用与性能
@@ -114,6 +114,8 @@ W8A8、window 16、seed 42，端到端含抽帧与 HEVC 编码：
 | 4×，480×854 × 16 帧 | 1920×3416 | ≈ 12 s |
 | 2× 快速，480×854 × 24 帧 | 960×1708 | ≈ 11.6 s（正常 2× 约 37 s） |
 | 4×，1920×1080 × 1 帧 | 7680×4320 | ≈ 31 s |
+
+**x2 真 2× 流式编码优化（2026-12-28）**：默认采用 `mkfifo` 流式编码管线（GPU 推理与 x265 编码并行）、低延迟 x265 参数 `rc-lookahead=4:bframes=2`（可用 `RVS_X265_PARAMS` 覆盖）与单次 `ffprobe` 探测，输出 raw 逐字节一致。480×854 24f `--scale 2` 墙钟中位 5.13 s → 4.62 s（**-10%**，5.19 fps）；320×320 16f 1.47 s → 1.28 s（**-13%**）。ConvRot 预旋转 INT8 权重（`generator_x4_convrot.safetensors` / `generator_x2_convrot.safetensors`）由 `default_w8_path` 自动识别并开启，可用 `--no-convrot` 关闭。详见 [OPTIMIZATION.md](relayvsr-rust/OPTIMIZATION.md)。
 
 ## SeedVR2 使用与性能
 

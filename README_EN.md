@@ -62,11 +62,12 @@ Unified model root directory: **`~/VSRStudio/models`** (overridable via `VSR_MOD
 
 ```text
 ~/VSRStudio/models/
-  RelayVSR/                      # generator_w8a8 / generator_bf16 / decoder_fp32 / prompt_bf16
+  RelayVSR/                      # generator_x4_convrot / generator_bf16 / decoder_fp32 / prompt_bf16
+  RelayVSR_x2/                   # generator_x2_convrot / decoder_fp32 / prompt_bf16 (--scale 2)
   SeedVR2/seedvr2-3b-8bit/       # transformer/, vae/ etc.
 ```
 
-- **RelayVSR**: default `<root>/RelayVSR` (or `--weights` / `RELAYVSR_WEIGHTS`), requires `generator_w8a8.safetensors` (~4.6 GB) or `generator_bf16.safetensors` (~9.3 GB), `decoder_fp32.safetensors`, `prompt_bf16.safetensors`. Command-line download: `relayvsr-mac --download-weights --weights <root>/RelayVSR` (from `kopper/RelayVSR` mirror and generates W8A8); legacy path remains compatible with fallback.
+- **RelayVSR**: default `<root>/RelayVSR` (x4, or `--weights` / `RELAYVSR_WEIGHTS`) and `<root>/RelayVSR_x2` (`--scale 2` true 2×), requires `generator_x4_convrot.safetensors` / `generator_x2_convrot.safetensors` (ConvRot pre-rotated INT8, ~4.6 GB, ConvRot auto-enabled; legacy `generator_w8a8.safetensors` also accepted) or `generator_bf16.safetensors` (~9.3 GB), `decoder_fp32.safetensors`, `prompt_bf16.safetensors`. Command-line download: `relayvsr-mac --download-weights --weights <root>/RelayVSR` (from `kopper/RelayVSR` mirror and generates W8A8); legacy path remains compatible with fallback.
 - **SeedVR2**: default `<root>/SeedVR2/seedvr2-3b-8bit`, model directory can be specified via `--model/-m`, aliases (`seedvr2-3b` / `seedvr2-7b` / `seedvr2-7b-sharp`) or Hugging Face repository; supports `--quantize 3|4|5|6|8`. Command-line download: `seedvr2-mac --download-model --model AbstractFramework/seedvr2-3b-8bit`.
 - **Apple HQ4**: managed by Apple system, no download needed.
 
@@ -128,6 +129,8 @@ W8A8, window 16, seed 42, end-to-end including frame extraction and HEVC encodin
 | 4×, 480×854 × 16 f | 1920×3416 | ≈ 12 s |
 | 2× fast, 480×854 × 24 f | 960×1708 | ≈ 11.6 s (normal 2× ≈ 37 s) |
 | 4×, 1920×1080 × 1 f | 7680×4320 | ≈ 31 s |
+
+**x2 true-2× streaming encode optimization (2026-12-28)**: default `mkfifo` streaming encode pipeline runs GPU inference and x265 encoding in parallel, with low-latency `-x265-params rc-lookahead=4:bframes=2` (override via `RVS_X265_PARAMS`) and a single `ffprobe` call; raw output remains bit-identical. 480×854 24f `--scale 2` wall-clock median 5.13 s → 4.62 s (**-10%**, 5.19 fps); 320×320 16f 1.47 s → 1.28 s (**-13%**). ConvRot pre-rotated INT8 weights (`generator_x4_convrot.safetensors` / `generator_x2_convrot.safetensors`) are auto-detected by `default_w8_path`; disable with `--no-convrot`. See [OPTIMIZATION.md](relayvsr-rust/OPTIMIZATION.md).
 
 ---
 

@@ -68,3 +68,6 @@ snapshots/**/*.baseline
 
 # SeedVR2 日志
 seedvr2-rust/logfile
+
+# 临时下载与本地对比文件（不随仓库分发）
+downloads/

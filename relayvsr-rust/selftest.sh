@@ -49,14 +49,26 @@ check_raw() {
 }
 
 echo "=== 3. 数值回归：320x320 16f W8A8（固定 noise）==="
+# 测试素材缺失时用 ffmpeg 现场生成（确定性：testsrc2 320x320 16f）。
+if [[ ! -d $FRAMES && -x $FF ]]; then
+  mkdir -p "$FRAMES"
+  "$FF" -v error -f lavfi -i "testsrc2=size=320x320:rate=16" -frames:v 16 "$FRAMES/f_%05d.png" 2>/dev/null
+fi
+if [[ ! -f $VIDEO && -x $FF ]]; then
+  "$FF" -v error -f lavfi -i "testsrc2=size=320x320:rate=16" -frames:v 16 -c:v libx264 -pix_fmt yuv420p "$VIDEO" 2>/dev/null
+fi
 RVS_RAW_OUT="$WORK/w8.raw" "$RUST_BIN" "$FRAMES" "$WORK/r16" "$WEIGHTS" \
   --gen w8a8 --window 16 --limit 16 --seed 42 --noise "$WORK/noise.f32" >/dev/null 2>&1
 check_raw "W8A8 16f" w8a8_320_16f "$WORK/w8.raw"
 
 echo "=== 4. 数值回归：320x320 bf16 1f ==="
-RVS_RAW_OUT="$WORK/bf.raw" "$RUST_BIN" "$FRAMES" "$WORK/rbf" "$WEIGHTS" \
-  --gen bf16 --window 16 --limit 1 --seed 42 --noise "$WORK/noise.f32" >/dev/null 2>&1
-check_raw "bf16 1f" bf16_320_1f "$WORK/bf.raw"
+if [[ -f $WEIGHTS/generator_bf16.safetensors ]]; then
+  RVS_RAW_OUT="$WORK/bf.raw" "$RUST_BIN" "$FRAMES" "$WORK/rbf" "$WEIGHTS" \
+    --gen bf16 --window 16 --limit 1 --seed 42 --noise "$WORK/noise.f32" >/dev/null 2>&1
+  check_raw "bf16 1f" bf16_320_1f "$WORK/bf.raw"
+else
+  echo "  SKIP  bf16 1f（generator_bf16.safetensors 不存在）"
+fi
 
 echo "=== 5. 视频端到端 smoke ==="
 if [[ -f $VIDEO && -x $FF && -x $PROBE ]]; then

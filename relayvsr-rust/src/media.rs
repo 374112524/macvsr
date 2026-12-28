@@ -58,17 +58,24 @@ pub fn find_tool(name: &str, env_key: &str) -> String {
     ffmpeg_embed::find_tool(name, &[env_key, sv.as_str()])
 }
 
-fn probe_line(probe: &str, input: &Path, select: &str, entry: &str) -> Result<String, String> {
+struct ProbeInfo {
+    fps: String,
+    width: usize,
+    height: usize,
+    audio: bool,
+}
+
+/// Single ffprobe invocation for fps / dimensions / audio presence (was four
+/// separate spawns, ~0.1 s of startup on every run).
+fn probe_video_info(probe: &str, input: &Path) -> Result<ProbeInfo, String> {
     let out = Command::new(probe)
         .args([
             "-v",
             "error",
-            "-select_streams",
-            select,
             "-show_entries",
-            entry,
+            "stream=codec_type,width,height,r_frame_rate",
             "-of",
-            "csv=p=0",
+            "default=noprint_wrappers=1",
         ])
         .arg(input)
         .output()
@@ -79,30 +86,54 @@ fn probe_line(probe: &str, input: &Path, select: &str, entry: &str) -> Result<St
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string())
-}
-
-fn has_audio(probe: &str, input: &Path) -> bool {
-    Command::new(probe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=index",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(input)
-        .output()
-        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().is_empty() == false)
-        .unwrap_or(false)
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut audio = false;
+    let mut video: Option<(String, usize, usize)> = None;
+    // (codec_type, width, height, fps) of the stream currently being parsed.
+    let mut cur: Option<(String, Option<usize>, Option<usize>, String)> = None;
+    let commit = |c: (String, Option<usize>, Option<usize>, String),
+                      video: &mut Option<(String, usize, usize)>,
+                      audio: &mut bool| {
+        if c.0 == "video" && video.is_none() {
+            if let (Some(w), Some(h)) = (c.1, c.2) {
+                *video = Some((c.3, w, h));
+            }
+        } else if c.0 == "audio" {
+            *audio = true;
+        }
+    };
+    for line in text.lines().map(str::trim) {
+        if let Some(v) = line.strip_prefix("codec_type=") {
+            if let Some(c) = cur.take() {
+                commit(c, &mut video, &mut audio);
+            }
+            cur = Some((v.to_string(), None, None, String::new()));
+        } else if let Some(v) = line.strip_prefix("width=") {
+            if let Some(c) = cur.as_mut() {
+                c.1 = v.parse().ok();
+            }
+        } else if let Some(v) = line.strip_prefix("height=") {
+            if let Some(c) = cur.as_mut() {
+                c.2 = v.parse().ok();
+            }
+        } else if let Some(v) = line.strip_prefix("r_frame_rate=") {
+            if let Some(c) = cur.as_mut() {
+                c.3 = v.to_string();
+            }
+        }
+    }
+    if let Some(c) = cur.take() {
+        commit(c, &mut video, &mut audio);
+    }
+    let Some((fps, width, height)) = video else {
+        return Err(format!("no video stream in {}", input.display()));
+    };
+    Ok(ProbeInfo {
+        fps,
+        width,
+        height,
+        audio,
+    })
 }
 
 fn run_checked(cmd: &mut Command, what: &str) -> Result<(), String> {
@@ -218,17 +249,14 @@ where
 {
     let ff = find_tool("ffmpeg", "FFMPEG");
     let probe = find_tool("ffprobe", "FFPROBE");
-    let fps = probe_line(&probe, &req.input, "v:0", "stream=r_frame_rate")?;
+    let info = probe_video_info(&probe, &req.input)?;
+    let fps = info.fps;
     if fps.is_empty() {
         return Err(format!("no video stream in {}", req.input.display()));
     }
-    let width: usize = probe_line(&probe, &req.input, "v:0", "stream=width")?
-        .parse()
-        .map_err(|_| format!("cannot read video width from {}", req.input.display()))?;
-    let height: usize = probe_line(&probe, &req.input, "v:0", "stream=height")?
-        .parse()
-        .map_err(|_| format!("cannot read video height from {}", req.input.display()))?;
-    let audio = has_audio(&probe, &req.input);
+    let width = info.width;
+    let height = info.height;
+    let audio = info.audio;
     if req.native {
         return run_native_video(req, &ff, &fps, width, height, audio);
     }
@@ -246,6 +274,8 @@ where
     let is_2x = req.scale == 2;
     let fast2 = is_2x && req.upmode == "down-4x";
     let downscale_4x_to_2x = is_2x && req.upmode == "4x-down";
+    let t_prof = std::time::Instant::now();
+    let prof = std::env::var_os("RVS_PROF").is_some();
     eprintln!("[relayvsr] decode frames -> {} (scale={} upmode={})", lr.display(), req.scale, req.upmode);
     if fast2 {
         eprintln!("[relayvsr] down-4x: decode frames at half resolution");
@@ -268,29 +298,99 @@ where
     if nframes == 0 {
         return Err(format!("no frames decoded from {}", req.input.display()));
     }
+    if prof { eprintln!("[relayvsr] prof decode {:.2}s", t_prof.elapsed().as_secs_f64()); }
     eprintln!(
         "[relayvsr] run (gen={} window={} scale={}, {} frames)",
         req.gen_label, req.window, req.scale, nframes
     );
 
-    let mut srcdir = sr.clone();
-    let mut encode_from_raw: Option<PathBuf> = None;
-    let (out_w, out_h);
+    let out = resolve_output(req);
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create output dir {}: {e}", parent.display()))?;
+        }
+    }
+    let crf = req.crf.to_string();
+
     if !req.png_io {
-        let raw = work.path.join("sr.raw");
-        run_engine(&lr, &sr, Some(&raw))?;
-        let (w, h) = if is_2x && req.upmode == "native" {
+        // Streaming raw path: the engine writes RGB24 into a FIFO that the ffmpeg
+        // encoder reads concurrently, so x265 encoding overlaps GPU inference
+        // (hides the whole encode pass from wall-clock, ~0.45 s on 480p 24f).
+        let (out_w, out_h) = if is_2x && req.upmode == "native" {
             (width * 2, height * 2) // true 2x via the x2 model
         } else if fast2 {
             (width * 2, height * 2) // down-4x: half-res lr, x4 engine -> full res
         } else {
             (width * 4, height * 4) // x4
         };
-        out_w = w;
-        out_h = h;
-        encode_from_raw = Some(raw);
+        let raw = work.path.join("sr.raw");
+        let _ = fs::remove_file(&raw);
+        let mk = Command::new("mkfifo")
+            .arg(&raw)
+            .status()
+            .map_err(|e| format!("mkfifo: {e}"))?;
+        if !mk.success() {
+            return Err("mkfifo failed".into());
+        }
+        eprintln!("[relayvsr] encode -> {} (crf {})", out.display(), req.crf);
+        let mut cmd = Command::new(&ff);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
+        let size = format!("{out_w}x{out_h}");
+        cmd.args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &size, "-framerate", &fps, "-i"])
+            .arg(&raw);
+        if audio {
+            cmd.arg("-i")
+                .arg(&req.input)
+                .args(["-map", "0:v", "-map", "1:a", "-c:a", "copy", "-shortest"]);
+        }
+        if downscale_4x_to_2x {
+            cmd.args(["-vf", "scale=iw/2:ih/2"]);
+        }
+        // Low-latency x265 settings: with streaming input the encoder must not
+        // buffer ~20 lookahead frames, otherwise the whole encode flushes at
+        // EOF (0.35 s tail on 480p 24f). rc-lookahead=4:bframes=2 keeps the
+        // encode overlapped (tail ~0.05 s) at ~+1% bitrate for the same CRF.
+        let x265_params = std::env::var("RVS_X265_PARAMS")
+            .unwrap_or_else(|_| "rc-lookahead=4:bframes=2".to_string());
+        if !x265_params.is_empty() {
+            cmd.args(["-x265-params", &x265_params]);
+        }
+        cmd.args([
+            "-c:v",
+            "libx265",
+            "-crf",
+            &crf,
+            "-tag:v",
+            "hvc1",
+            "-pix_fmt",
+            "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+        ])
+        .arg(&out);
+        let mut child = cmd.spawn().map_err(|e| format!("spawn ffmpeg encode: {e}"))?;
+        let t_eng = std::time::Instant::now();
+        let eng_res = run_engine(&lr, &sr, Some(&raw));
+        if let Err(e) = eng_res {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+        let eng_s = t_eng.elapsed().as_secs_f64();
+        let t_enc = std::time::Instant::now();
+        let status = child.wait().map_err(|e| format!("wait ffmpeg encode: {e}"))?;
+        if prof { eprintln!("[relayvsr] prof engine {:.2}s, encode tail {:.2}s", eng_s, t_enc.elapsed().as_secs_f64()); }
+        if !status.success() {
+            return Err(format!("ffmpeg encode failed ({status})"));
+        }
     } else {
         run_engine(&lr, &sr, None)?;
+        let mut srcdir = sr.clone();
         if downscale_4x_to_2x {
             let sr2 = work.path.join("sr2");
             fs::create_dir_all(&sr2).map_err(|e| format!("cannot create {}: {e}", sr2.display()))?;
@@ -304,56 +404,40 @@ where
             }
             srcdir = sr2;
         }
-        out_w = 0;
-        out_h = 0;
-    }
-
-    let out = resolve_output(req);
-    if let Some(parent) = out.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create output dir {}: {e}", parent.display()))?;
-        }
-    }
-
-    eprintln!("[relayvsr] encode -> {} (crf {})", out.display(), req.crf);
-    let crf = req.crf.to_string();
-    let mut cmd = Command::new(&ff);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
-    if let Some(raw) = &encode_from_raw {
-        let size = format!("{out_w}x{out_h}");
-        cmd.args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &size, "-framerate", &fps, "-i"])
-            .arg(raw);
-    } else {
+        eprintln!("[relayvsr] encode -> {} (crf {})", out.display(), req.crf);
+        let mut cmd = Command::new(&ff);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
         cmd.args(["-framerate", &fps, "-i"])
             .arg(srcdir.join("f_%05d.png"));
+        if audio {
+            cmd.arg("-i")
+                .arg(&req.input)
+                .args(["-map", "0:v", "-map", "1:a", "-c:a", "copy", "-shortest"]);
+        }
+        let x265_params = std::env::var("RVS_X265_PARAMS")
+            .unwrap_or_else(|_| "rc-lookahead=4:bframes=2".to_string());
+        if !x265_params.is_empty() {
+            cmd.args(["-x265-params", &x265_params]);
+        }
+        cmd.args([
+            "-c:v",
+            "libx265",
+            "-crf",
+            &crf,
+            "-tag:v",
+            "hvc1",
+            "-pix_fmt",
+            "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+        ])
+        .arg(&out);
+        run_checked(&mut cmd, "ffmpeg encode")?;
     }
-    if audio {
-        cmd.arg("-i")
-            .arg(&req.input)
-            .args(["-map", "0:v", "-map", "1:a", "-c:a", "copy", "-shortest"]);
-    }
-    if !req.png_io && downscale_4x_to_2x {
-        cmd.args(["-vf", "scale=iw/2:ih/2"]);
-    }
-    cmd.args([
-        "-c:v",
-        "libx265",
-        "-crf",
-        &crf,
-        "-tag:v",
-        "hvc1",
-        "-pix_fmt",
-        "yuv420p",
-        "-colorspace",
-        "bt709",
-        "-color_primaries",
-        "bt709",
-        "-color_trc",
-        "bt709",
-    ])
-    .arg(&out);
-    run_checked(&mut cmd, "ffmpeg encode")?;
     eprintln!("[relayvsr] done: {}", out.display());
     if req.keep {
         eprintln!("[relayvsr] frames kept in {}", work.path.display());

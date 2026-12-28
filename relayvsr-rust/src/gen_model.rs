@@ -712,6 +712,35 @@ unsafe fn write_w8_file(gw: &rvs_gen_weights, st: &StFile, outpath: &Path) -> Re
 
 // ---------------------------------------------------------------- load + prepare
 
+/// Resolve the int8 generator weight file inside a weights dir.
+/// Prefers the legacy `generator_w8a8.safetensors`; otherwise picks the first
+/// `*convrot*.safetensors` (official pre-rotated ConvRot weights, e.g.
+/// `generator_x4_convrot.safetensors` / `generator_x2_convrot.safetensors`).
+/// The `convrot` in the file name is also what auto-enables ConvRot in `load`.
+pub fn default_w8_path(weights_dir: &Path) -> PathBuf {
+    let legacy = weights_dir.join("generator_w8a8.safetensors");
+    if legacy.is_file() {
+        return legacy;
+    }
+    if let Ok(rd) = std::fs::read_dir(weights_dir) {
+        let mut cands: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map_or(false, |n| n.contains("convrot") && n.ends_with(".safetensors"))
+            })
+            .collect();
+        cands.sort();
+        if let Some(p) = cands.into_iter().next() {
+            return p;
+        }
+    }
+    legacy
+}
+
 /// Output upscale factor: 4 (official x4 model) or 2 (official x2_lightx2v model).
 pub fn rvs_scale() -> u32 {
     match std::env::var("RVS_SCALE").as_deref() {
@@ -734,7 +763,7 @@ pub unsafe fn load(
     let write_w8 = w8 && std::env::var_os("RVS_WRITE_W8").is_some();
     let w8path: PathBuf = match &w8_env {
         Some(v) => PathBuf::from(v),
-        None => weights_dir.join("generator_w8a8.safetensors"),
+        None => default_w8_path(weights_dir),
     };
     let from_w8file;
     let st = if w8 && !write_w8 && std::fs::File::open(&w8path).is_ok() {
