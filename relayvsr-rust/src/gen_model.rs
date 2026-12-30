@@ -204,63 +204,66 @@ unsafe fn load_wlin(
         };
     }
     if from_w8file {
-        let npad = (n + 127) & !127;
-        unsafe {
-            (*out).Npad = npad;
-        }
         let key = format!("{prefix}.weight.i8");
-        let Some(qe) = st.find(&key) else {
-            return Err(format!("w8 file missing/short int8 weight {key}"));
-        };
-        if qe.dtype != util::DT_I8 || qe.nbytes < npad as usize * k as usize {
-            return Err(format!("w8 file missing/short int8 weight {key}"));
-        }
-        let q = unsafe {
-            rvs_buf_from_bytes(
-                ctx,
-                st.data(qe) as *const c_void,
-                npad as usize * k as usize,
-            )
-        };
-        if q.mtl.is_null() {
-            return Err(format!("alloc {key} failed"));
-        }
-        unsafe { (*out).q = q };
-        let key = format!("{prefix}.scales");
-        let Some(se) = st.find(&key) else {
-            return Err(format!("w8 file missing/short scales {key}"));
-        };
-        if se.dtype != util::DT_F32 || se.nbytes < npad as usize * 4 {
-            return Err(format!("w8 file missing/short scales {key}"));
-        }
-        let sc = unsafe {
-            rvs_buf_from_bytes(ctx, st.data(se) as *const c_void, npad as usize * 4)
-        };
-        if sc.mtl.is_null() {
-            return Err(format!("alloc {key} failed"));
-        }
-        unsafe { (*out).scales = sc };
-        let key = format!("{prefix}.bias");
-        let be0 = st.find(&key);
-        let bias = unsafe { rvs_buf_new(ctx, if be0.is_some() { n as usize * 2 } else { 16 }, 1) };
-        if bias.mtl.is_null() {
-            return Err(format!("alloc bias {prefix} failed"));
-        }
-        unsafe { (*out).bias = bias };
-        if let Some(be0) = be0 {
-            if be0.dtype != util::DT_BF16 || be0.nbytes < n as usize * 2 {
-                return Err(format!("bias {key} bad"));
-            }
+        let qe = st.find(&key);
+        let int8_ok = qe.map_or(false, |e| {
+            e.dtype == util::DT_I8 && e.nbytes >= ((n + 127) & !127) as usize * k as usize
+        });
+        if int8_ok {
+            let npad = (n + 127) & !127;
+            let qe = qe.unwrap();
             unsafe {
-                std::ptr::copy_nonoverlapping(
-                    st.data(be0),
-                    buf_ptr(bias),
-                    n as usize * 2,
-                );
-                (*out).has_bias = 1;
+                (*out).Npad = npad;
             }
+            let q = unsafe {
+                rvs_buf_from_bytes(
+                    ctx,
+                    st.data(qe) as *const c_void,
+                    npad as usize * k as usize,
+                )
+            };
+            if q.mtl.is_null() {
+                return Err(format!("alloc {key} failed"));
+            }
+            unsafe { (*out).q = q };
+            let key = format!("{prefix}.scales");
+            let Some(se) = st.find(&key) else {
+                return Err(format!("w8 file missing/short scales {key}"));
+            };
+            if se.dtype != util::DT_F32 || se.nbytes < npad as usize * 4 {
+                return Err(format!("w8 file missing/short scales {key}"));
+            }
+            let sc = unsafe {
+                rvs_buf_from_bytes(ctx, st.data(se) as *const c_void, npad as usize * 4)
+            };
+            if sc.mtl.is_null() {
+                return Err(format!("alloc {key} failed"));
+            }
+            unsafe { (*out).scales = sc };
+            let key = format!("{prefix}.bias");
+            let be0 = st.find(&key);
+            let bias = unsafe { rvs_buf_new(ctx, if be0.is_some() { n as usize * 2 } else { 16 }, 1) };
+            if bias.mtl.is_null() {
+                return Err(format!("alloc bias {prefix} failed"));
+            }
+            unsafe { (*out).bias = bias };
+            if let Some(be0) = be0 {
+                if be0.dtype != util::DT_BF16 || be0.nbytes < n as usize * 2 {
+                    return Err(format!("bias {key} bad"));
+                }
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        st.data(be0),
+                        buf_ptr(bias),
+                        n as usize * 2,
+                    );
+                    (*out).has_bias = 1;
+                }
+            }
+            return Ok(());
         }
-        return Ok(());
+        // Comfy-Org refvsr INT8 keeps some layers (time/text embedder, lq_proj)
+        // in BF16; fall through and quantize those on load.
     }
 
     let key = format!("{prefix}.weight");
@@ -801,7 +804,7 @@ pub unsafe fn load(
     let pst = prompt_st.as_ref().unwrap_or(&st);
     // Official kopper/RelayVSR files carry metadata + OIHW conv layout;
     // locally converted files have no metadata + OHWI layout.
-    let remote_layout = !from_w8file && st.has_metadata();
+    let remote_layout = st.has_metadata();
     let t0 = rvs_seconds();
 
     unsafe {

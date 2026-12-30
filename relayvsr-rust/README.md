@@ -12,7 +12,7 @@ RelayVSR 的 macOS 原生快速实现：在 Apple Silicon 上本地完成 **4× 
 - **省**：W8A8 int8-only 权重 4.6 GB；`n > 20000`（约 720p 以上）自动启用 KV int8 环，使 1080p 单帧（1920×1080 → 7680×4320）可在 48 GB 机器上完成。
 - **2× 快速模式**：`--scale 2 --fast` 先把输入降到 1/2，再走 4× 引擎直出 2×，token 数降为 1/4，端到端约 −60% 至 −68%。
 - **可控**：固定 seed 同机逐字节复现；支持 `--seed random`、App 内“随机 / 每次随机”。
-- **原生 Apple 后处理**：从 `~/h3.c` 迁移的 VideoToolbox `HQ 4×` 超分与 `VTFrameRateConversion` 插帧；作为 VSR Studio 第三路线（调用内嵌 `hq4-mac`），同时保留独立 CLI [`hq4-mac`](../hq4-rust/README.md) 与 `relayvsr-mac --native` 兼容入口。
+- **原生 Apple 后处理**：从 `~/h3.c` 迁移的 VideoToolbox `HQ 4×` 超分与 `VTFrameRateConversion` 插帧；作为 VSR Studio 第三路线（调用内嵌 `hq4-mac`），独立 CLI 为 [`hq4-mac`](../hq4-rust/README.md)，`relayvsr-mac --native` 作为兼容入口转发给同目录 `hq4-mac`（不再重复实现）。
 - **自包含**：RelayVSR 推理引擎为纯 Rust/Metal（原 C 参考引擎已于 2026-12-25 移除并归档至 `../snapshots/`）；仅原生后处理桥接编译一个小型 `native/vt_native.m`（弱链接 VideoToolbox，macOS 26+ 启用）；shader 与布局头文件已 vendor 到本 crate，`selftest.sh` 10/10 PASS。
 
 ## 快速开始
@@ -38,7 +38,7 @@ sudo installer -pkg VSRStudio.pkg -target /
 
 ### 2. 准备权重
 
-权重不随 App / 仓库分发。三个引擎共用统一模型根目录 `~/VSRStudio/models`（`VSR_MODELS_DIR` 可覆盖）；RelayVSR 默认 `<根目录>/RelayVSR`，App 内可选择/打开根目录并一键下载，命令行用 `--weights` 指定或 `relayvsr-mac --download-weights` 下载。
+权重不随 App / 仓库分发。三个引擎共用统一模型根目录 `~/VSRStudio/models`（`VSR_MODELS_DIR` 可覆盖）；RelayVSR 默认 `<根目录>/RelayVSR`（x4）与 `<根目录>/RelayVSR_x2`（x2），App 内可选择/打开根目录并一键下载，命令行用 `--weights` 指定或 `relayvsr-mac --download-weights [--scale 4|2]` 下载。默认下载 Comfy-Org/RelayVSR 官方 INT8 ConvRot（约 5.3 GB，源顺序 ModelScope → hf-mirror → Hugging Face，校验大小 + SHA-256），无需 BF16 和 `--make-w8`；其 ComfyUI/refvsr 键名（`self_attn.q`、`weight_scale`、`positive_conditioning`、`lq_proj_in`、`modulation` 等）由加载器自动映射。旧版 BF16 流程可用 `--download-legacy-bf16`（kopper/RelayVSR ~10 GB + 本地 W8A8，峰值约 15 GB，默认清理 bf16，`--download-keep-bf16` 保留）。
 
 | 文件 | 大小 | 说明 |
 |---|---|---|
@@ -54,10 +54,10 @@ sudo installer -pkg VSRStudio.pkg -target /
 
 ```sh
 cd relayvsr-rust
-../target/release/relayvsr-mac --make-w8 ../weights   # 导出后退出，不跑推理（可用 RVS_W8_OUTPUT 指定输出路径）
+../target/release/relayvsr-mac --make-w8 ~/VSRStudio/models/RelayVSR   # 导出后退出，不跑推理（可用 RVS_W8_OUTPUT 指定输出路径）
 # 或在正常推理时顺带导出：
-RVS_WRITE_W8=1 RVS_W8_OUTPUT="$PWD/../weights/generator_w8a8.safetensors" \
-  ../target/release/relayvsr-mac ../test_frames /tmp/rvs_w8_export ../weights --gen w8a8 --limit 1
+RVS_WRITE_W8=1 RVS_W8_OUTPUT="$HOME/VSRStudio/models/RelayVSR/generator_w8a8.safetensors" \
+  ../target/release/relayvsr-mac ../test_frames /tmp/rvs_w8_export ~/VSRStudio/models/RelayVSR --gen w8a8 --limit 1
 ```
 
 ### 3. 使用 App
@@ -87,12 +87,12 @@ RVS_WRITE_W8=1 RVS_W8_OUTPUT="$PWD/../weights/generator_w8a8.safetensors" \
   input.mp4 output.mp4 --weights ~/VSRStudio/models/RelayVSR \
   --gen w8a8 --scale 4 --window 16 --seed 42 --crf 18
 
-# B. 仓库构建二进制（默认权重目录为 <repo>/weights）
+# B. 仓库构建二进制（默认权重目录为 ~/VSRStudio/models/RelayVSR，x2 为 RelayVSR_x2）
 ../target/release/relayvsr-mac input.mp4 output.mp4 --gen w8a8 --scale 4 --window 16 --seed random
 
 # C. 源码直接运行（帧目录模式）
 cd relayvsr-rust
-cargo run --release -p relayvsr-mac -- ../test_frames /tmp/out ../weights \
+cargo run --release -p relayvsr-mac -- ../test_frames /tmp/out ~/VSRStudio/models/RelayVSR \
   --gen w8a8 --window 16 --seed 42
 ```
 
@@ -104,11 +104,14 @@ cargo run --release -p relayvsr-mac -- ../test_frames /tmp/out ../weights \
 | `--scale` | `4` / `2` | `4` | 输出相对输入的倍数 |
 | `--fast` | 开关 | 关 | 仅 `--scale 2` 生效：输入降采样 2× 后由 4× 引擎直出 2× |
 | `--window` | 整数 ≥ 2 | `16` | 关键帧间隔 |
+| `--quality` | `high` / `balanced` | `high` | `high` 保持 bit-exact 默认路径（window 16）；`balanced` 为非 bit-exact 档，未显式给 `--window` 时用 window 24（480p 24f 实测 17.6s→13.3s，约 -25%，相对 high PSNR 约 40.3 dB） |
 | `--crf` | 0–51 | `18` | x265 质量参数 |
 | `--seed` | 整数 / `random` | `42` | `random`（或 `rand`/`auto`）取 1…999999999 并打印实际 seed |
 | `--noise` | 文件.f32 | 未设 | 指定关键帧噪声流（float32 裸文件），用于逐像素复现/调试 |
 | `--weights` | 目录 | `$VSR_MODELS_DIR/RelayVSR`（默认 `~/VSRStudio/models/RelayVSR`），兼容旧 `./weights` 与 `~/Downloads/RelayVSR/weights` | 权重目录 |
-| `--download-weights` | 开关 | — | 从 `hf-mirror.com/kopper/RelayVSR` 下载 `wan/flash` 到权重目录并生成 `generator_w8a8.safetensors` 后退出（`--download-no-w8` 跳过 W8 转换） |
+| `--download-weights` | 开关 | — | 默认从 Comfy-Org/RelayVSR 下载 INT8 ConvRot（ModelScope → hf-mirror → HF，按 `--scale` 选 x4/x2，约 5.3 GB）并校验精确大小 + SHA-256 后退出；下载前检查磁盘空间 |
+| `--download-legacy-bf16` | 开关 | 关 | 与 `--download-weights` 同用：改用旧版 kopper/RelayVSR BF16（~10 GB）+ 本地 W8A8 转换（峰值约 15 GB）；`--download-no-w8` 跳过 W8 转换 |
+| `--download-keep-bf16` | 开关 | 关 | legacy 模式与 `--download-weights` 同用：W8A8 就绪后保留 `generator_bf16.safetensors`（默认删除） |
 | `--shader` | 路径 | 构建/打包时生成版 | 覆盖 MSL shader（等价 `RVS_SHADER`） |
 | `--png-io` | 开关 | 关 | 回退为逐帧 PNG 中转（默认引擎输出 raw RGB24，直接送 ffmpeg 编码） |
 | `--keep` | 开关 | 关 | 保留抽帧/中间文件目录并打印路径 |
@@ -118,11 +121,11 @@ cargo run --release -p relayvsr-mac -- ../test_frames /tmp/out ../weights \
 - 引擎原生参数另有 `--limit N`（只取前 N 帧）与 `--shader path`；`--noise` 同样可用。
 - `relayvsr-mac` 默认使用内嵌的 `ffmpeg` / `ffprobe`（首启解压到 `~/Library/Caches/VSRStudio/ffmpeg-<hash>/`）；仍可用 `FFMPEG` / `FFPROBE`（或 `SV_FFMPEG` / `SV_FFPROBE`）覆盖为系统路径。
 
-原生 Apple 后处理（从 `~/h3.c` 迁移，纯流式 raw RGB24，不需要 RelayVSR 权重；独立 CLI 为 `hq4-mac`，此处为 `relayvsr-mac` 的等价兼容入口）：
+原生 Apple 后处理（从 `~/h3.c` 迁移，纯流式 raw RGB24，不需要 RelayVSR 权重；独立 CLI 为 `hq4-mac`，`relayvsr-mac --native` 为兼容入口，解析参数后转发给同目录 `hq4-mac`）：
 
 | 选项 | 取值 | 默认 | 说明 |
 |---|---|---|---|
-| `--native` | 开关 | 关 | 跳过 RelayVSR 模型，走 Apple VideoToolbox 原生管线；需同时指定 `--hq4` 和/或 `--interp` |
+| `--native` | 开关 | 关 | 转发到 `hq4-mac` 走 Apple VideoToolbox 原生管线；需同时指定 `--hq4` 和/或 `--interp` |
 | `--hq4` | 开关 | 关 | `VTFrameProcessor` HQ 4× 超分（`VTSuperResolutionScalerConfiguration`，image 输入模式）；输出固定为输入 4×，输入每边 16–1920；需要 macOS 26+ 且 Apple ML 模型已下载 |
 | `--interp N` | 2–16 | 关 | `VTFrameRateConversionConfiguration` 插帧；在每对相邻帧间插入 `N−1` 个均匀相位，输出 `N` 倍帧率、`N·(M−1)+1` 帧；需要 macOS 15.4+ |
 | `--crf` | 0–51 | `18`（原生建议 `10`） | 原生输出 HEVC 编码 CRF |
@@ -138,7 +141,7 @@ cargo run --release -p relayvsr-mac -- ../test_frames /tmp/out ../weights \
 ./target/release/relayvsr-mac in.mp4 out_hq4_interp2.mp4 --native --hq4 --interp 2 --crf 10
 ```
 
-- 原生模式省略输出路径时写到输入同目录 `<原名>_native[_hq4x][_<N>x].mp4`。
+- 原生模式省略输出路径时由 `hq4-mac` 命名（`<原名>_hq4x[_<N>x].mp4` 或 `<原名>_interp<N>x.mp4`）。
 - 原生管线先按帧 `HQ 4×`（若开启），再对输出尺寸做 `VTFrameRateConversion` 插帧，最后与输入音频 remux 后 HEVC 编码；音频处理与 RelayVSR 视频模式一致。
 
 ## 性能参考
@@ -196,7 +199,7 @@ cargo run --release -p relayvsr-mac -- ../test_frames /tmp/out ../weights \
 
 ## 排错
 
-- **“权重缺失” / 启动即报找不到 safetensors**：确认权重位于 `~/VSRStudio/models/RelayVSR/`，可在 App 中点击“下载 RelayVSR 权重”，或运行 `relayvsr-mac --download-weights`；也可用 `--weights` 指定旧目录。W8A8 模式可用 `generator_w8a8.safetensors` 替代 `generator_bf16.safetensors`，BF16 模式仍需 `generator_bf16.safetensors`。
+- **“权重缺失” / 启动即报找不到 safetensors**：确认权重位于 `~/VSRStudio/models/RelayVSR/`（x4）或 `RelayVSR_x2/`（x2），可在 App 中点击“下载 RelayVSR INT8”，或运行 `relayvsr-mac --download-weights [--scale 2]`；也可用 `--weights` 指定旧目录。INT8 模式需要 `generator_x4_convrot.safetensors` / `generator_x2_convrot.safetensors` 与 `decoder_fp32.safetensors`（也兼容旧 `generator_w8a8.safetensors`）；BF16 模式仍需 `generator_bf16.safetensors`，可用 `--download-legacy-bf16 --download-keep-bf16` 下载保留。
 - **`binary missing` 或 `shader missing`**：App 内嵌 `relayvsr-mac` 只能从 `.app/Contents/MacOS/` 内运行（或复制整个 app）；仓库构建需先 `cargo build --release -p relayvsr-mac`。shader 默认内嵌，只有显式 `--shader` / `RVS_SHADER` 才读外部文件。
 - **ffmpeg 抽帧/编码失败**：内嵌 ffmpeg/ffprobe 会自动解压到 `~/Library/Caches/VSRStudio/ffmpeg-<hash>/`；如缓存目录不可写，可设置 `VSR_FFMPEG_CACHE_DIR=...`，或用 `FFMPEG=... FFPROBE=...` 指定系统工具。
 - **被系统拦截**：见“安装”一节的 Gatekeeper 处理；当前包为 ad-hoc 签名，首次只能右键打开或去 quarantine。

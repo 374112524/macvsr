@@ -6,6 +6,8 @@
   <key>CFBundleExecutable</key><string>VSRStudio</string>
   <key>CFBundleIdentifier</key><string>com.relayvsr.VSRStudio</string>
   <key>CFBundleName</key><string>VSR Studio</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundleDisplayName</key><string>VSR Studio · 3 种超分路线</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>

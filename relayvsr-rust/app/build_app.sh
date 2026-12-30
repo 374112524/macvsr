@@ -9,12 +9,19 @@ ROOT="${0:A:h:h}"
 SRC="$ROOT/app"
 DIST="$ROOT/dist"
 APP="$DIST/VSRStudio.app"
-BIN="$ROOT/../target/release/relayvsr-mac"
-SEED_BIN="$ROOT/../target/release/seedvr2-mac"
-HQ4_BIN="$ROOT/../target/release/hq4-mac"
+# App binaries are built without the embedded ffmpeg archive: one shared
+# extracted copy lives in Contents/Resources/ffmpeg (saves ~32 MB per app and
+# avoids first-run extraction). Standalone `cargo build --release` CLIs still
+# embed ffmpeg by default (see each crate's `embed-ffmpeg` feature).
+APP_TARGET="$ROOT/../target-app"
+BIN="$APP_TARGET/release/relayvsr-mac"
+SEED_BIN="$APP_TARGET/release/seedvr2-mac"
+HQ4_BIN="$APP_TARGET/release/hq4-mac"
+SIGN_IDENTITY="${SIGN_IDENTITY:-}"
+NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 
-echo "[1/8] cargo build --release (relayvsr-mac + seedvr2-mac + hq4-mac)"
-(cd "$ROOT/.." && cargo build --release -p relayvsr-mac -p seedvr2-mac -p hq4-mac)
+echo "[1/8] cargo build --release --no-default-features (relayvsr-mac + seedvr2-mac + hq4-mac, shared ffmpeg)"
+(cd "$ROOT/.." && CARGO_TARGET_DIR="$APP_TARGET" cargo build --release --offline --no-default-features -p relayvsr-mac -p seedvr2-mac -p hq4-mac)
 
 [[ -x $BIN ]] || { echo "missing $BIN" >&2; exit 1; }
 [[ -x $SEED_BIN ]] || { echo "missing $SEED_BIN" >&2; exit 1; }
@@ -34,10 +41,23 @@ cp "$BIN" "$APP/Contents/MacOS/relayvsr-mac"
 cp "$SEED_BIN" "$APP/Contents/MacOS/seedvr2-mac"
 cp "$HQ4_BIN" "$APP/Contents/MacOS/hq4-mac"
 cp "$SRC/README.txt" "$APP/Contents/Resources/README.txt"
-chmod +x "$APP/Contents/MacOS/relayvsr-mac" "$APP/Contents/MacOS/seedvr2-mac" "$APP/Contents/MacOS/hq4-mac"
+if [[ -f "$SRC/AppIcon.icns" ]]; then
+  cp "$SRC/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+fi
+mkdir -p "$APP/Contents/Resources/ffmpeg"
+tar -xzf "$ROOT/../vendor/ffmpeg-darwin-arm64.tar.gz" -C "$APP/Contents/Resources/ffmpeg"
+chmod +x "$APP/Contents/MacOS/relayvsr-mac" "$APP/Contents/MacOS/seedvr2-mac" "$APP/Contents/MacOS/hq4-mac" \
+  "$APP/Contents/Resources/ffmpeg/bin/ffmpeg" "$APP/Contents/Resources/ffmpeg/bin/ffprobe"
 
-echo "[5/8] ad-hoc codesign"
-codesign --force --deep --sign - "$APP" >/dev/null
+echo "[5/8] codesign"
+if [[ -n "$SIGN_IDENTITY" ]]; then
+  for bin in "$APP/Contents/MacOS/relayvsr-mac" "$APP/Contents/MacOS/seedvr2-mac" "$APP/Contents/MacOS/hq4-mac"; do
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$bin" >/dev/null
+  done
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP" >/dev/null
+else
+  codesign --force --deep --sign - "$APP" >/dev/null
+fi
 
 echo "[6/8] zip"
 rm -f "$DIST/VSRStudio.app.zip"
@@ -73,3 +93,14 @@ echo "OK: $APP"
 echo "OK: $DIST/VSRStudio.dmg"
 echo "OK: $DIST/VSRStudio.pkg"
 echo "OK: $DIST/VSRStudio.app.zip"
+
+if [[ -n "$SIGN_IDENTITY" && -n "$NOTARY_PROFILE" ]]; then
+  echo "[notarize] submitting dmg + pkg with profile $NOTARY_PROFILE"
+  for f in "$DIST/VSRStudio.dmg" "$DIST/VSRStudio.pkg"; do
+    xcrun notarytool submit "$f" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$f"
+  done
+  echo "OK: notarized + stapled"
+else
+  echo "NOTE: set SIGN_IDENTITY + NOTARY_PROFILE to enable Developer ID signing and notarization"
+fi

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+#[cfg(feature = "embed")]
 const ARCHIVE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../vendor/ffmpeg-darwin-arm64.tar.gz"
@@ -20,6 +21,7 @@ const ARCHIVE: &[u8] = include_bytes!(concat!(
 
 static EXTRACTED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
+#[cfg(feature = "embed")]
 fn fnv1a64(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in data {
@@ -46,6 +48,12 @@ fn cleanup(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
+#[cfg(not(feature = "embed"))]
+fn extract_archive() -> Result<PathBuf, String> {
+    Err("ffmpeg-embed was built without the embedded archive; set VSR_FFMPEG_DIR or place ffmpeg next to the app Resources".to_string())
+}
+
+#[cfg(feature = "embed")]
 fn extract_archive() -> Result<PathBuf, String> {
     let hash = fnv1a64(ARCHIVE);
     let root = cache_root();
@@ -117,9 +125,42 @@ fn ensure_dir() -> Result<&'static Path, String> {
     }
 }
 
+fn shared_dir() -> Option<PathBuf> {
+    if let Some(v) = env::var_os("VSR_FFMPEG_DIR") {
+        if !v.is_empty() {
+            let p = PathBuf::from(v);
+            if p.join("bin/ffmpeg").is_file() {
+                return Some(p);
+            }
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(macos) = exe.parent() {
+            // VSRStudio.app/Contents/MacOS/<tool> -> Contents/Resources/ffmpeg
+            if let Some(contents) = macos.parent() {
+                let p = contents.join("Resources/ffmpeg");
+                if p.join("bin/ffmpeg").is_file() && p.join("bin/ffprobe").is_file() {
+                    return Some(p);
+                }
+            }
+            let p = macos.join("ffmpeg");
+            if p.join("bin/ffmpeg").is_file() && p.join("bin/ffprobe").is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 pub fn tool_path(name: &str) -> Result<PathBuf, String> {
     if name != "ffmpeg" && name != "ffprobe" {
         return Err(format!("unknown embedded tool: {name}"));
+    }
+    if let Some(dir) = shared_dir() {
+        let p = dir.join("bin").join(name);
+        if p.is_file() {
+            return Ok(p);
+        }
     }
     let dir = ensure_dir()?;
     let p = dir.join("bin").join(name);

@@ -53,21 +53,34 @@ cargo build --release -p hq4-mac
 统一模型根目录：**`~/VSRStudio/models`**（环境变量 `VSR_MODELS_DIR` 可覆盖），三个引擎共用：
 ```text
 ~/VSRStudio/models/
-  RelayVSR/                      # generator_w8a8 / generator_bf16 / decoder_fp32 / prompt_bf16
-  SeedVR2/seedvr2-3b-8bit/       # transformer/、vae/ 等
+  RelayVSR/                              # x4 真实权重目录
+    generator_x4_convrot.safetensors
+    decoder_fp32.safetensors
+    prompt_bf16.safetensors              # 可选；与 x2 目录硬链接共享
+    config.json
+  RelayVSR_x2/                           # x2 真实权重目录
+    generator_x2_convrot.safetensors
+    decoder_fp32.safetensors
+    prompt_bf16.safetensors              # 硬链接，与 x4 同一 inode
+    config.json
+  SeedVR2/
+    seedvr2-3b-8bit/                     # SeedVR2 真实模型目录
+      transformer/{0,1}.safetensors, model.safetensors.index.json
+      vae/0.safetensors, model.safetensors.index.json
 ```
-- **RelayVSR**：默认 `<根目录>/RelayVSR`（x4，或 `--weights` / `RELAYVSR_WEIGHTS`）与 `<根目录>/RelayVSR_x2`（`--scale 2` 真 2×），需要 `generator_x4_convrot.safetensors` / `generator_x2_convrot.safetensors`（ConvRot 预旋转 INT8，约 4.6 GB，默认自动开启 ConvRot；也兼容旧的 `generator_w8a8.safetensors`）或 `generator_bf16.safetensors`（9.3 GB）、`decoder_fp32.safetensors`、`prompt_bf16.safetensors`。命令行下载：`relayvsr-mac --download-weights --weights <根目录>/RelayVSR`（从 `kopper/RelayVSR` 镜像下载并生成 W8A8）；旧版路径仍然兼容回退。
+- 物理权重全部集中在该目录下，目录内及旧路径均不再使用软链接；旧位置 `~/vsr/weights`、`~/models/seedvr2-3b-8bit` 的兼容链接已移除。若用户自行在旧目录放置文件，代码仍保留回退兼容。
+- **RelayVSR**：默认 `<根目录>/RelayVSR`（x4，或 `--weights` / `RELAYVSR_WEIGHTS`）与 `<根目录>/RelayVSR_x2`（`--scale 2` 真 2×），需要 `generator_x4_convrot.safetensors` / `generator_x2_convrot.safetensors`（Comfy-Org INT8 ConvRot 预旋转，约 4.81 GiB，默认自动开启 ConvRot；也兼容旧的 `generator_w8a8.safetensors`）或 `generator_bf16.safetensors`（9.3 GB）、`decoder_fp32.safetensors`；Comfy-Org INT8 生成器自带 `positive_conditioning`，无需单独 `prompt_bf16.safetensors`（旧目录有则优先使用）。命令行下载：`relayvsr-mac --download-weights --weights <根目录>/RelayVSR`（默认从 Comfy-Org/RelayVSR 下载官方 INT8 ConvRot，源顺序 ModelScope → hf-mirror → Hugging Face，单规格约 5.3 GB，校验精确大小 + SHA-256；`--scale 2` 下载 x2 到 `<根目录>/RelayVSR_x2`）；需要 BF16 时用 `--download-legacy-bf16`（kopper/RelayVSR ~10 GB + 本地 W8A8，峰值约 15 GB，默认清理 bf16，可加 `--download-keep-bf16`）。旧版路径仍然兼容回退。
 - **SeedVR2**：默认 `<根目录>/SeedVR2/seedvr2-3b-8bit`，可通过 `--model/-m` 指定模型目录、别名（`seedvr2-3b` / `seedvr2-7b` / `seedvr2-7b-sharp`）或 Hugging Face 仓库；支持 `--quantize 3|4|5|6|8`。命令行下载：`seedvr2-mac --download-model --model AbstractFramework/seedvr2-3b-8bit`。
 
 ## RelayVSR 使用与性能
 
 **App**：统一命名为 **VSR Studio**（`VSRStudio.app`），顶部切换 3 种超分路线；模型区域提供统一的“模型根目录”选择/打开，以及按路线一键下载：
-- **RelayVSR**：拖入 `.mp4` / `.mov`，选择 W8A8 / BF16、4× / 2×、快速 2×、window、seed、CRF，点“开始超分”。默认输出到 `~/Downloads/<原名>_x<缩放>_r.<原扩展名>`。
-- **SeedVR2**：拖入视频或图片，量化、分辨率（1× / 2× / 自动 / 自定义，如 `1080`、`3.5x`）、颜色校正、VAE tiling、低内存、时序 chunk/overlap、seed。默认输出到 `~/Downloads/<原名>_seedvr2_<分辨率>.<原扩展名>`。
-- 模型目录：统一根目录默认 `~/VSRStudio/models`，可点“选择…”更换并“打开”查看；RelayVSR 与 SeedVR2 路线分别提供 **下载 RelayVSR 权重（约 15 GB）**、**下载 SeedVR2 8-bit（约 4.4 GB）** 按钮，日志实时显示进度；HQ4 由 Apple 系统管理，无需下载。
+- **RelayVSR**：拖入 `.mp4` / `.mov`，选择 W8A8 / BF16、4× / 2×、快速 2×、质量档（高保真 bit-exact / 均衡 window 24，480p 24f 实测约 -25% 耗时、相对高保真 PSNR 约 40 dB）、window、seed、CRF，点“开始超分”。默认输出到 `~/Downloads/<原名>_x<缩放>_r.<原扩展名>`。
+- **SeedVR2**：拖入视频或图片，量化、分辨率（1× / 2× / 自动 / 自定义，如 `1080`、`3.5x`）、颜色校正、VAE tiling、低内存、自动/手动时序 chunk/overlap、seed。视频默认启用自动 chunk 与 `--auto-shrink-tile`，按内存预算自动缩小 VAE tile，避免 480p 24f 等场景超出安全内存档。默认输出到 `~/Downloads/<原名>_seedvr2_<分辨率>.<原扩展名>`。
+- 模型目录：统一根目录默认 `~/VSRStudio/models`，可点“选择…”更换并“打开”查看；RelayVSR 与 SeedVR2 路线分别提供 **下载 RelayVSR INT8（x4/x2 约 5.3 GB）**、**下载 SeedVR2 8-bit（约 4.4 GB）** 按钮；下载/推理日志实时流式显示、解析进度，运行中可点“取消”。下载前会校验磁盘空间，完成后校验文件大小/SHA-256；HQ4 由 Apple 系统管理，无需下载。
 - **Apple HQ4**：拖入视频，选择 HQ 4× 超分开关、插帧倍数（关 / 2× / 3× / 5×）与 CRF（默认 10）；无需权重。默认输出到 `~/Downloads/<原名>_hq4x[_<N>x].mp4` 或 `_interp<N>x.mp4`。
 
-窗口底部显示当前参数对应的完整命令，可一键复制；App 内同时内嵌 `relayvsr-mac`、`seedvr2-mac` 与 `hq4-mac` 三个完整 CLI 引擎（无额外 shell 包装层）。
+界面顶部以三张卡片切换超分路线，常用参数、下载状态与“高级设置”折叠区分开；底部“复制命令”按钮可一键复制当前参数对应的完整命令，运行日志可折叠查看。App 内同时内嵌 `relayvsr-mac`、`seedvr2-mac` 与 `hq4-mac` 三个完整 CLI 引擎（无额外 shell 包装层）。
 
 ```sh
 # App 内嵌二进制（pkg 安装后也可直接用 relayvsr / relayvsr-mac）
@@ -95,7 +108,8 @@ cd relayvsr-rust && ./app/build_app.sh
 
 - `VSRStudio.dmg`：拖入 `/Applications` 安装。
 - `VSRStudio.pkg`：安装 `/Applications/VSRStudio.app`，并安装 `/usr/local/bin/{relayvsr,relayvsr-mac,seedvr2,hq4,hq4-mac}`。
-- App 内同时内嵌 `relayvsr-mac`、`seedvr2-mac`、`hq4-mac`；HQ4 也有独立 CLI [hq4-rust/README.md](hq4-rust/README.md)。
+- App 内同时内嵌 `relayvsr-mac`、`seedvr2-mac`、`hq4-mac`，三个 App 内二进制共享一份 `Contents/Resources/ffmpeg`（约 38 MB），不再各自内嵌 16 MB 归档；单独构建的 `target/release/*` CLI 仍默认内嵌 ffmpeg，保持单文件可用。HQ4 也有独立 CLI [hq4-rust/README.md](hq4-rust/README.md)。
+- App 图标为 `AppIcon.icns`；打包脚本支持 `SIGN_IDENTITY` + `NOTARY_PROFILE` 环境变量启用 Developer ID 签名与 Apple 公证/装订，未设置时保持 ad-hoc 签名。
 
 打包 App：
 
@@ -104,7 +118,7 @@ cd relayvsr-rust && ./app/build_app.sh
 # 产物：relayvsr-rust/dist/VSRStudio.app / VSRStudio.dmg / VSRStudio.pkg / VSRStudio.app.zip
 ```
 
-常用选项：`--gen w8a8|bf16`、`--scale 4|2`、`--fast`（仅 2×）、`--window N`、`--seed S|random`、`--crf N`、`--weights dir`、`--png-io`、`--keep`；原生模式：`--native`、`--hq4`、`--interp N`。完整说明见 [relayvsr-rust/README.md](relayvsr-rust/README.md)。
+常用选项：`--gen w8a8|bf16`、`--scale 4|2`、`--fast`（仅 2×）、`--quality high|balanced`（均衡档 window 24）、`--window N`、`--seed S|random`、`--crf N`、`--weights dir`、`--png-io`、`--keep`；下载：`--download-weights`（默认 INT8）、`--scale 4|2`、`--download-legacy-bf16`、`--download-no-w8`、`--download-keep-bf16`；原生模式：`--native`、`--hq4`、`--interp N`（兼容入口，转发给 `hq4-mac`）。完整说明见 [relayvsr-rust/README.md](relayvsr-rust/README.md)。
 
 W8A8、window 16、seed 42，端到端含抽帧与 HEVC 编码：
 

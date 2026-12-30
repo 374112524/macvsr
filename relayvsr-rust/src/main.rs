@@ -9,7 +9,6 @@ mod media;
 mod metal;
 mod ops;
 mod util;
-mod vt;
 
 #[cfg(test)]
 mod tests;
@@ -22,6 +21,7 @@ use std::ffi::CString;
 use std::io::{BufWriter, Write};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -44,6 +44,7 @@ struct Options {
     crf: u32,
     scale: u32,
     upmode: String,
+    quality: String,
     convrot: bool,
     keep: bool,
     png_io: bool,
@@ -100,8 +101,8 @@ fn random_seed() -> Result<u64, String> {
 
 fn print_usage() {
     println!(
-        "usage:\n  relayvsr-mac <in.mp4|framesDir> [out.mp4|outDir] [options]\n  relayvsr-mac --download-weights [--weights DIR] [--download-no-w8]\n  relayvsr-mac --make-w8 DIR\noptions:\n  --gen w8a8|bf16           generator precision (default w8a8)\n  --window N                keyframe window >= 2 (default 16)\n  --weights DIR             weights directory (default: $VSR_MODELS_DIR/RelayVSR, else legacy ./weights or ~/Downloads/RelayVSR/weights)\n  --scale 4|2               output scale for video input (default 4)\n  --no-convrot              disable official ConvRot INT8 activation rotation (default: on)
-  --fast                    with --scale 2: decode at half size, engine emits 2x directly\n  --crf N                   libx265 CRF for video output (default 18)\n  --seed S|random           noise seed (default 42)\n  --limit N                 only process first N frames\n  --noise FILE.f32          external generator noise stream\n  --shader PATH             override MSL shader (default: embedded)\n  --png-io                  use PNG frames between engine and ffmpeg (default: raw RGB24)\n  --keep                    keep temporary frame directory\n  --native                  Apple VideoToolbox pipeline (no RelayVSR model weights)\n  --hq4                     with --native: VTFrameProcessor HQ 4x super resolution\n  --interp N                with --native: interpolate N x frames (N=2..16)\n  --download-weights        download RelayVSR weights into unified model dir and exit\n  --download-no-w8          with --download-weights: skip w8a8 conversion\n  --make-w8 DIR             export generator_w8a8.safetensors and exit\n  -h, --help                print this help"
+        "usage:\n  relayvsr-mac <in.mp4|framesDir> [out.mp4|outDir] [options]\n  relayvsr-mac --download-weights [--weights DIR] [--scale 4|2] [--download-legacy-bf16]\n  relayvsr-mac --make-w8 DIR\noptions:\n  --gen w8a8|bf16           generator precision (default w8a8)\n  --window N                keyframe window >= 2 (default 16)\n  --quality high|balanced   high: bit-exact default (window 16); balanced: non-bit-exact\n                            window 24 (~-25% time on 480p 24f, ~40 dB PSNR vs high)\n  --weights DIR             weights directory (default: $VSR_MODELS_DIR/RelayVSR, else legacy ./weights or ~/Downloads/RelayVSR/weights)\n  --scale 4|2               output scale for video input (default 4)\n  --no-convrot              disable official ConvRot INT8 activation rotation (default: on)
+  --fast                    with --scale 2: decode at half size, engine emits 2x directly\n  --crf N                   libx265 CRF for video output (default 18)\n  --seed S|random           noise seed (default 42)\n  --limit N                 only process first N frames\n  --noise FILE.f32          external generator noise stream\n  --shader PATH             override MSL shader (default: embedded)\n  --png-io                  use PNG frames between engine and ffmpeg (default: raw RGB24)\n  --keep                    keep temporary frame directory\n  --native                  Apple VideoToolbox pipeline (forwards to sibling hq4-mac)\n  --hq4                     with --native: VTFrameProcessor HQ 4x super resolution\n  --interp N                with --native: interpolate N x frames (N=2..16)\n  --download-weights        download official Comfy-Org RelayVSR INT8 ConvRot weights\n                            (x4 or x2 via --scale; ~5.3 GB, HF mirror/ModelScope/HF, SHA-256 verified) and exit\n  --download-no-w8          with --download-weights: legacy mode only, skip w8a8 conversion\n  --download-keep-bf16      with --download-weights: legacy mode only, keep generator_bf16.safetensors\n  --download-legacy-bf16    with --download-weights: use kopper/RelayVSR BF16 (~10 GB) + local W8A8\n                            conversion instead of Comfy-Org INT8 (~5.3 GB)\n  --make-w8 DIR             export generator_w8a8.safetensors and exit\n  -h, --help                print this help"
     );
 }
 
@@ -118,9 +119,13 @@ fn models_root() -> PathBuf {
     home_dir().join("VSRStudio/models")
 }
 
+fn file_at_least(path: &Path, min: u64) -> bool {
+    fs::metadata(path).map(|m| m.len() >= min).unwrap_or(false)
+}
+
 fn has_weights(dir: &Path) -> bool {
-    gen_model::default_w8_path(dir).is_file()
-        || dir.join("generator_bf16.safetensors").is_file()
+    file_at_least(&gen_model::default_w8_path(dir), 4_000_000_000)
+        || file_at_least(&dir.join("generator_bf16.safetensors"), 9_500_000_000)
 }
 
 /// Default weights directory for a given output scale.
@@ -213,6 +218,8 @@ fn parse_args() -> Result<Options, String> {
     let mut weights_arg: Option<PathBuf> = None;
     let mut w8 = true;
     let mut window = 16usize;
+    let mut window_given = false;
+    let mut quality = String::from("high");
     let mut limit = 0usize;
     let mut seed = 42u64;
     let mut noise: Option<PathBuf> = None;
@@ -249,7 +256,20 @@ fn parse_args() -> Result<Options, String> {
             }
             "--window" => {
                 window = next(&mut i, "--window")?.parse().map_err(|_| "bad --window")?;
+                window_given = true;
             }
+            "--quality" => {
+                let v = next(&mut i, "--quality")?;
+                quality = match v.as_str() {
+                    "high" | "balanced" => v,
+                    other => {
+                        return Err(format!(
+                            "bad --quality: {other} (expected high or balanced)"
+                        ))
+                    }
+                };
+            }
+            "--download-keep-bf16" => {}
             "--limit" => {
                 limit = next(&mut i, "--limit")?.parse().map_err(|_| "bad --limit")?;
             }
@@ -317,6 +337,9 @@ fn parse_args() -> Result<Options, String> {
         i += 1;
     }
     let input = input.ok_or("missing input path")?;
+    if quality == "balanced" && !window_given {
+        window = 24;
+    }
     if window < 2 {
         return Err("window must be >= 2".into());
     }
@@ -354,18 +377,18 @@ fn parse_args() -> Result<Options, String> {
         weights_arg.unwrap_or_else(|| default_weights_dir(4))
     };
     if !native {
-        let have_w8 = gen_model::default_w8_path(&weights).is_file();
-        let have_bf16 = weights.join("generator_bf16.safetensors").is_file();
+        let have_w8 = file_at_least(&gen_model::default_w8_path(&weights), 4_000_000_000);
+        let have_bf16 = file_at_least(&weights.join("generator_bf16.safetensors"), 9_500_000_000);
         if w8 {
             if !have_w8 && !have_bf16 {
                 return Err(format!(
-                    "weights missing in {} (need generator_w8a8.safetensors / generator_*convrot*.safetensors or generator_bf16.safetensors)",
+                    "weights missing or truncated in {} (need generator_w8a8.safetensors / generator_*convrot*.safetensors or generator_bf16.safetensors)",
                     weights.display()
                 ));
             }
         } else if !have_bf16 {
             return Err(format!(
-                "weights missing in {} (generator_bf16.safetensors required for --gen bf16)",
+                "weights missing or truncated in {} (generator_bf16.safetensors required for --gen bf16; re-run --download-weights --download-keep-bf16 if it was cleaned up)",
                 weights.display()
             ));
         }
@@ -385,6 +408,7 @@ fn parse_args() -> Result<Options, String> {
         crf,
         scale,
         upmode,
+        quality,
         convrot,
         keep,
         png_io,
@@ -708,8 +732,8 @@ fn run_frames(
     if !image::ensure_dir(output_dir) {
         return Err(format!("cannot create {}", output_dir.display()));
     }
-    eprintln!("[rvs] {} frames {}x{} -> {}x{} (window {}, gen {})",
-              frames.len(), w, h, out_w, out_h, o.window, if o.w8 { "w8a8" } else { "bf16" });
+    eprintln!("[rvs] {} frames {}x{} -> {}x{} (window {}, gen {}, quality {})",
+              frames.len(), w, h, out_w, out_h, o.window, if o.w8 { "w8a8" } else { "bf16" }, o.quality);
     let t_weights = Instant::now();
     let mut eng = Engine::new(o, hp, wp)?;
     eprintln!("[rvs] weights+states {:.1}s", t_weights.elapsed().as_secs_f64());
@@ -787,6 +811,7 @@ fn run_frames(
                     debug_assert_eq!(ptr, committed);
                     emitter.push(ptr, slot, frames[idx].name.clone(), out_w, out_h);
                     emitted += 1;
+                    eprintln!("[rvs] progress {emitted}/{}", frames.len());
                 }
             }
             first_window = false;
@@ -820,6 +845,7 @@ fn run_frames(
                 eng.commit();
                 emitter.push(ptr, slot, frames[idx].name.clone(), out_w, out_h);
                 emitted += 1;
+                eprintln!("[rvs] progress {emitted}/{}", frames.len());
             }
         }
     }
@@ -831,27 +857,95 @@ fn run_frames(
     Ok(())
 }
 
+/// `--native/--hq4/--interp` used to duplicate hq4-mac inside this binary.
+/// Forward to the sibling hq4-mac so there is a single Apple VideoToolbox
+/// implementation while keeping the old relayvsr-mac invocation working.
+fn forward_hq4(o: &Options) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("cannot locate current executable: {e}"))?;
+    let dir = exe
+        .parent()
+        .ok_or("cannot locate executable directory")?;
+    let hq4 = dir.join("hq4-mac");
+    if !hq4.is_file() {
+        return Err(format!(
+            "--native forwards to hq4-mac, but {} was not found; build/install hq4-mac or run hq4-mac directly",
+            hq4.display()
+        ));
+    }
+    let mut args: Vec<String> = Vec::new();
+    args.push(o.input.to_string_lossy().into_owned());
+    if o.output_given {
+        args.push(o.output.to_string_lossy().into_owned());
+    }
+    args.push(if o.hq4 { "--hq4".into() } else { "--no-hq4".into() });
+    if o.interp > 1 {
+        args.push("--interp".into());
+        args.push(o.interp.to_string());
+    }
+    args.push("--crf".into());
+    args.push(o.crf.to_string());
+    if o.limit > 0 {
+        args.push("--limit".into());
+        args.push(o.limit.to_string());
+    }
+    eprintln!(
+        "[relayvsr] --native forwarding to {} {}",
+        hq4.display(),
+        args.join(" ")
+    );
+    let status = Command::new(&hq4)
+        .args(&args)
+        .status()
+        .map_err(|e| format!("cannot run {}: {e}", hq4.display()))?;
+    if !status.success() {
+        return Err(format!(
+            "hq4-mac failed (exit {})",
+            status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "signal".to_string())
+        ));
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let argv: Vec<String> = std::env::args().collect();
     if argv.iter().any(|a| a == "--download-weights") {
-        let mut dir = default_weights_dir(4);
+        let mut dir: Option<PathBuf> = None;
+        let mut scale = 4u32;
         let mut convert_w8 = true;
+        let mut keep_bf16 = false;
+        let mut legacy_bf16 = false;
         let mut i = 1usize;
         while i < argv.len() {
             match argv[i].as_str() {
                 "--weights" => {
                     i += 1;
-                    dir = PathBuf::from(
+                    dir = Some(PathBuf::from(
                         argv.get(i)
                             .ok_or("--weights needs a directory")?,
-                    );
+                    ));
+                }
+                "--scale" => {
+                    i += 1;
+                    let v = argv.get(i).ok_or("--scale needs 4 or 2")?;
+                    scale = match v.as_str() {
+                        "4" => 4,
+                        "2" => 2,
+                        _ => return Err("--scale must be 4 or 2".into()),
+                    };
                 }
                 "--download-no-w8" => convert_w8 = false,
+                "--download-keep-bf16" => keep_bf16 = true,
+                "--download-legacy-bf16" => legacy_bf16 = true,
                 _ => {}
             }
             i += 1;
         }
-        return download::download_relay_weights(&dir, convert_w8);
+        let dir = dir.unwrap_or_else(|| default_weights_dir(scale));
+        return download::download_relay_weights(&dir, scale, legacy_bf16, convert_w8, keep_bf16);
     }
     if argv.len() >= 3 && argv[1] == "--make-w8" {
         let wdir = PathBuf::from(&argv[2]);
@@ -872,6 +966,9 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let o = parse_args()?;
+    if o.native {
+        return forward_hq4(&o);
+    }
     if o.input.is_dir() {
         if !o.output_given {
             return Err("output directory required for frame-directory input".into());
@@ -889,28 +986,7 @@ fn run() -> Result<(), String> {
         crf: o.crf,
         png_io: o.png_io,
         keep: o.keep,
-        native: o.native,
-        hq4: o.hq4,
-        interp: o.interp,
     };
-    if o.native {
-        eprintln!(
-            "[relayvsr] native pipeline ({}): Apple VideoToolbox {} {}",
-            if o.hq4 && o.interp > 1 {
-                "HQ 4x + 插帧"
-            } else if o.hq4 {
-                "HQ 4x 超分"
-            } else {
-                "插帧"
-            },
-            if o.hq4 { "HQ4x" } else { "1x" },
-            if o.interp > 1 {
-                format!("{}x interp", o.interp)
-            } else {
-                "no interp".to_string()
-            }
-        );
-    }
     media::run_video(&req, |lr, sr, raw| run_frames(&o, lr, sr, raw))
 }
 

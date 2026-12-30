@@ -1010,7 +1010,7 @@ fn compute_video_plan(opts: &VideoOpts) -> Result<VideoPlan, VideoRunError> {
     crate::vae_video::set_vae_flush_every(if flush_mode { 2 } else { 0 });
     let budget = if tiling_active { host_budget } else { host_budget.min(FLUSH_MODE_SAFE_BYTES) };
     let (enc_bytes, dec_bytes) = vae_activation_bytes();
-    let (enc_area_mp, dec_area_mp, shrink_note) = if opts.auto_shrink_tile && opts.vae_tiling_requested {
+    let (mut enc_area_mp, mut dec_area_mp, mut shrink_note) = if opts.auto_shrink_tile && opts.vae_tiling_requested {
         let (et, dt, ea, da, note) = auto_shrink_tiles(
             th, tw, padded_frame_count(requested), budget, enc_bytes, dec_bytes,
             if opts.enc_tile_explicit { opts.vae_encode_tile } else { None },
@@ -1043,6 +1043,33 @@ fn compute_video_plan(opts: &VideoOpts) -> Result<VideoPlan, VideoRunError> {
             safe_chunk_limit = cand;
         } else {
             break;
+        }
+    }
+    // Memory budget fluctuates with other apps; if even the minimum 5-frame
+    // chunk does not fit, shrink VAE tiles automatically instead of failing.
+    if safe_chunk_limit < 5 && tiling_active && !opts.auto_shrink_tile && !opts.force_unsafe_memory_profile {
+        let (et, dt, ea, da, note) = auto_shrink_tiles(
+            th, tw, padded_frame_count(requested), budget, enc_bytes, dec_bytes,
+            if opts.enc_tile_explicit { opts.vae_encode_tile } else { None },
+            if opts.dec_tile_explicit { opts.vae_decode_tile } else { None },
+        );
+        opts.vae_encode_tile = et;
+        opts.vae_decode_tile = dt;
+        enc_area_mp = ea;
+        dec_area_mp = da;
+        let mut new_limit = 0usize;
+        for cand in 1..=requested {
+            let est = estimate_working_set_bytes(padded_frame_count(cand), th, tw, enc_area_mp, dec_area_mp, enc_bytes, dec_bytes);
+            if est <= budget {
+                new_limit = cand;
+            } else {
+                break;
+            }
+        }
+        if new_limit > safe_chunk_limit {
+            safe_chunk_limit = new_limit;
+            shrink_note = Some(format!("auto-shrink-tile fallback: {note}"));
+            eprintln!("[t] auto-shrink-tile fallback: {note}");
         }
     }
 

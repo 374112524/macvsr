@@ -13,6 +13,7 @@ weights/
 # 构建产物
 target/
 **/target/
+target-app/
 dist/
 *.dmg
 *.pkg

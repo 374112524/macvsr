@@ -9,5 +9,9 @@ build = "build.rs"
 name = "hq4-mac"
 path = "src/main.rs"
 
+[features]
+default = ["embed-ffmpeg"]
+embed-ffmpeg = ["ffmpeg-embed/embed"]
+
 [dependencies]
-ffmpeg-embed = { path = "../ffmpeg-rust" }
+ffmpeg-embed = { path = "../ffmpeg-rust", default-features = false }

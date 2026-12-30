@@ -52,4 +52,7 @@ cargo build --release -p seedvr2-mac
 ../target/release/seedvr2-mac --image-path in.png -o out.png
 ```
 
-常用开关：`--vae-tiling` / `--no-vae-tiling`、`--vae-encode-tile-size N`、`--vae-decode-tile-size N`、`--temporal-chunk-size N`、`--temporal-chunk-overlap N`、`--quantize BITS`、`--color-correction M`、`--low-ram`、`--json-events`、`--dump-dir DIR`。`--help` 查看全部选项。
+常用开关：`--vae-tiling` / `--no-vae-tiling`、`--vae-encode-tile-size N`、`--vae-decode-tile-size N`、`--auto-shrink-tile`、`--temporal-chunk-size N`、`--temporal-chunk-overlap N`、`--quantize BITS`、`--color-correction M`、`--low-ram`、`--json-events`、`--dump-dir DIR`。`--help` 查看全部选项。
+
+- **统一模型目录**：默认 `~/VSRStudio/models/SeedVR2/seedvr2-3b-8bit`（`VSR_MODELS_DIR` 可覆盖根目录），兼容旧 `~/models/seedvr2-3b-8bit`；`--download-model` 下载前检查磁盘空间，完成后校验 transformer/vae 文件完整性。
+- **自动 chunk / 低内存**：视频默认自动规划 4n+1 chunk；当内存预算波动导致最小 5 帧 chunk 也放不下时，会自动触发 `--auto-shrink-tile` 缩小 VAE tile（打印 fallback 日志），而不是直接失败。480×854 24f 2× 实测默认自动 chunk=13/overlap=4；`--profile` 可查看 enc/DiT/dec 分阶段耗时（该场景 VAE enc+dec 约占 85%）。

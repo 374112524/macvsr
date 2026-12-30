@@ -9,8 +9,12 @@ build = "build.rs"
 name = "seedvr2-mac"
 path = "src/main.rs"
 
+[features]
+default = ["embed-ffmpeg"]
+embed-ffmpeg = ["ffmpeg-embed/embed"]
+
 [dependencies]
-ffmpeg-embed = { path = "../ffmpeg-rust" }
+ffmpeg-embed = { path = "../ffmpeg-rust", default-features = false }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSDictionary", "NSError", "NSObject"] }
 objc2-metal = { version = "0.3", features = [

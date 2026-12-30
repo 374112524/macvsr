@@ -99,7 +99,13 @@ impl StFile {
     }
 
     pub fn find(&self, name: &str) -> Option<&StEntry> {
-        self.entries.iter().find(|e| e.name == name)
+        if let Some(e) = self.entries.iter().find(|e| e.name == name) {
+            return Some(e);
+        }
+        if let Some(alias) = comfy_alias(name) {
+            return self.entries.iter().find(|e| e.name == alias);
+        }
+        None
     }
 
     /// Official PyTorch/HF safetensors usually carry `__metadata__`; our
@@ -117,6 +123,66 @@ impl StFile {
     pub unsafe fn data(&self, e: &StEntry) -> *const u8 {
         unsafe { self.map.add(self.data_base + e.offset) }
     }
+}
+
+/// Comfy-Org `refvsr-wan-v1` INT8 ConvRot files use ComfyUI key names
+/// (`self_attn.q`, `ffn.0`, `weight_scale`, `positive_conditioning`, ...)
+/// while the engine keeps the original Wan/LightX2V names. Translate on
+/// lookup so both layouts load without a conversion pass.
+fn comfy_alias(name: &str) -> Option<String> {
+    let (stem, suffix) = if let Some(s) = name.strip_suffix(".weight.i8") {
+        (s, ".weight")
+    } else if let Some(s) = name.strip_suffix(".scales") {
+        (s, ".weight_scale")
+    } else if let Some(s) = name.strip_suffix(".weight") {
+        (s, ".weight")
+    } else if let Some(s) = name.strip_suffix(".bias") {
+        (s, ".bias")
+    } else {
+        (name, "")
+    };
+    let mapped = if let Some(rest) = stem.strip_prefix("blocks.") {
+        let (idx, tail) = rest.split_once('.')?;
+        let new_tail = match tail {
+            "attn1.to_q" => "self_attn.q",
+            "attn1.to_k" => "self_attn.k",
+            "attn1.to_v" => "self_attn.v",
+            "attn1.to_out.0" => "self_attn.o",
+            "attn1.norm_q" => "self_attn.norm_q",
+            "attn1.norm_k" => "self_attn.norm_k",
+            "attn2.to_q" => "cross_attn.q",
+            "attn2.to_k" => "cross_attn.k",
+            "attn2.to_v" => "cross_attn.v",
+            "attn2.to_out.0" => "cross_attn.o",
+            "attn2.norm_q" => "cross_attn.norm_q",
+            "attn2.norm_k" => "cross_attn.norm_k",
+            "ffn.net.0.proj" => "ffn.0",
+            "ffn.net.2" => "ffn.2",
+            "norm2" => "norm3",
+            "scale_shift_table" => "modulation",
+            _ => return None,
+        };
+        format!("blocks.{idx}.{new_tail}")
+    } else {
+        match stem {
+            "condition_embedder.text_embedder.linear_1" => "text_embedding.0",
+            "condition_embedder.text_embedder.linear_2" => "text_embedding.2",
+            "condition_embedder.time_embedder.linear_1" => "time_embedding.0",
+            "condition_embedder.time_embedder.linear_2" => "time_embedding.2",
+            "condition_embedder.time_proj" => "time_projection.1",
+            "lq_proj.conv1" => "lq_proj_in.conv1",
+            "lq_proj.conv2" => "lq_proj_in.conv2",
+            "lq_proj.out_proj" => "lq_proj_in.linear",
+            "lq_proj.norm1" => "lq_proj_in.norm1",
+            "lq_proj.norm2" => "lq_proj_in.norm2",
+            "proj_out" => "head.head",
+            "scale_shift_table" => "head.modulation",
+            "prompt_embeds" => "positive_conditioning",
+            _ => return None,
+        }
+        .to_string()
+    };
+    Some(format!("{mapped}{suffix}"))
 }
 
 impl Drop for StFile {

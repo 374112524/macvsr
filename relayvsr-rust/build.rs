@@ -1,6 +1,5 @@
 use std::env;
 use std::path::PathBuf;
-use std::process::Command;
 
 #[path = "kernel_gen.rs"]
 mod kernel_gen;
@@ -37,37 +36,8 @@ fn main() {
     std::fs::write(&gen_shader, generated).expect("write generated shader");
     let shader = gen_shader;
 
-    // Native Apple post-processing bridge (HQ 4x super resolution + FRC
-    // interpolation). Compile it per-crate so the rest of the engine stays pure
-    // Rust; VideoToolbox is weak-linked so older macOS still launches.
-    let vt_src = manifest.join("native").join("vt_native.m");
-    println!("cargo:rerun-if-changed={}", vt_src.display());
-    let vt_obj = out.join("vt_native.o");
-    let status = Command::new("clang")
-        .args([
-            "-O2",
-            "-fobjc-arc",
-            "-mmacosx-version-min=11.0",
-            "-Wno-unguarded-availability",
-            "-Wno-unguarded-availability-new",
-            "-c",
-        ])
-        .arg(&vt_src)
-        .arg("-o")
-        .arg(&vt_obj)
-        .status()
-        .expect("failed to run clang for vt_native.m");
-    assert!(status.success(), "clang failed compiling vt_native.m");
-    let vt_lib = out.join("librvs_vt.a");
-    let status = Command::new("ar")
-        .arg("rcs")
-        .arg(&vt_lib)
-        .arg(&vt_obj)
-        .status()
-        .expect("failed to run ar for librvs_vt.a");
-    assert!(status.success(), "ar failed building librvs_vt.a");
-    println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=rvs_vt");
+    // Apple VideoToolbox HQ4/FRC lives in the standalone hq4-mac crate;
+    // relayvsr-mac forwards `--native` there instead of duplicating it.
 
     for framework in [
         "Foundation",
@@ -80,7 +50,6 @@ fn main() {
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
-    println!("cargo:rustc-link-arg=-Wl,-weak_framework,VideoToolbox");
     println!("cargo:rustc-link-lib=dylib=m");
     println!("cargo:rustc-link-lib=dylib=pthread");
 

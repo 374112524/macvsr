@@ -104,7 +104,7 @@ fn pick_endpoint(repo: &str) -> String {
     eps.last().cloned().unwrap_or_else(|| "https://hf-mirror.com".to_string())
 }
 
-fn hf_tree_files(endpoint: &str, repo: &str) -> Result<Vec<String>, String> {
+fn hf_tree_files(endpoint: &str, repo: &str) -> Result<Vec<(String, u64)>, String> {
     let url = format!("{endpoint}/api/models/{repo}/tree/main?recursive=true");
     let tmp = std::env::temp_dir().join(format!("sv_hf_tree_{}_{}.json", std::process::id(), repo.replace('/', "_")));
     if !curl_ok(&url, 30, Some(&tmp)) {
@@ -119,12 +119,49 @@ fn hf_tree_files(endpoint: &str, repo: &str) -> Result<Vec<String>, String> {
         for item in arr {
             if item.get("type").and_then(|t| t.as_str()) == Some("file") {
                 if let Some(p) = item.get("path").and_then(|p| p.as_str()) {
-                    out.push(p.to_string());
+                    let size = item.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
+                    out.push((p.to_string(), size));
                 }
             }
         }
     }
     Ok(out)
+}
+
+fn free_bytes(dir: &Path) -> Option<u64> {
+    let mut probe = dir.to_path_buf();
+    while !probe.exists() {
+        if !probe.pop() {
+            break;
+        }
+    }
+    let out = Command::new("df").arg("-Pk").arg(&probe).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().nth(1)?;
+    let cols: Vec<&str> = line.split_whitespace().collect();
+    Some(cols.get(3)?.parse::<u64>().ok()?.saturating_mul(1024))
+}
+
+fn require_space(dir: &Path, needed: u64, what: &str) -> Result<(), String> {
+    if let Some(avail) = free_bytes(dir) {
+        if avail < needed.saturating_add(512 * 1024 * 1024) {
+            return Err(format!(
+                "not enough disk space for {what}: need {:.2} GiB, available {:.2} GiB in {}",
+                needed as f64 / 1_073_741_824.0,
+                avail as f64 / 1_073_741_824.0,
+                dir.display()
+            ));
+        }
+        eprintln!(
+            "[model] disk check: need {:.2} GiB, available {:.2} GiB",
+            needed as f64 / 1_073_741_824.0,
+            avail as f64 / 1_073_741_824.0
+        );
+    }
+    Ok(())
 }
 
 fn index_weight_files(dir: &Path, sub: &str) -> Option<Vec<String>> {
@@ -370,7 +407,7 @@ fn download_plan(plan: &RepoPlan) -> Result<PathBuf, String> {
         Layout::Prepared => {
             for sub in ["transformer", "vae"] {
                 let idx_rel = format!("{sub}/model.safetensors.index.json");
-                if tree.is_empty() || tree.contains(&idx_rel) {
+                if tree.is_empty() || tree.iter().any(|(p, _)| p == &idx_rel) {
                     download_one(&format!("{endpoint}/{}/resolve/main/{idx_rel}", plan.repo), &dest.join(&idx_rel))?;
                     let idx: Value = serde_json::from_slice(
                         &fs::read(dest.join(&idx_rel)).map_err(|e| format!("read index: {e}"))?,
@@ -387,8 +424,8 @@ fn download_plan(plan: &RepoPlan) -> Result<PathBuf, String> {
                 } else {
                     let sub_files: Vec<String> = tree
                         .iter()
-                        .filter(|p| p.starts_with(&format!("{sub}/")) && p.ends_with(".safetensors"))
-                        .cloned()
+                        .filter(|(p, _)| p.starts_with(&format!("{sub}/")) && p.ends_with(".safetensors"))
+                        .map(|(p, _)| p.clone())
                         .collect();
                     if sub_files.is_empty() {
                         return Err(format!("repo {} has no {sub} safetensors", plan.repo));
@@ -400,7 +437,7 @@ fn download_plan(plan: &RepoPlan) -> Result<PathBuf, String> {
         Layout::Official { dit_file } => {
             rel_files.push(dit_file.clone());
             rel_files.push("ema_vae.pth".to_string());
-            if tree.contains(&"pos_emb.pt".to_string()) {
+            if tree.iter().any(|(p, _)| p == "pos_emb.pt") {
                 rel_files.push("pos_emb.pt".to_string());
             }
         }
@@ -409,9 +446,35 @@ fn download_plan(plan: &RepoPlan) -> Result<PathBuf, String> {
             rel_files.push("ema_vae_fp16.safetensors".to_string());
         }
     }
+    let mut needed = 0u64;
+    for rel in &rel_files {
+        let out = dest.join(rel);
+        let want = tree
+            .iter()
+            .find(|(p, _)| p == rel)
+            .map(|(_, s)| *s)
+            .unwrap_or(0);
+        let have = fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        if want > 0 {
+            needed = needed.saturating_add(want.saturating_sub(have));
+        } else if have == 0 {
+            needed = needed.saturating_add(64 * 1024 * 1024);
+        }
+    }
+    if needed == 0 {
+        needed = 4_600_000_000;
+    }
+    require_space(&dest, needed, &plan.repo)?;
     for rel in &rel_files {
         download_one(&format!("{endpoint}/{}/resolve/main/{rel}", plan.repo), &dest.join(rel))?;
     }
+    if !is_complete(&dest, &plan.layout) {
+        return Err(format!(
+            "SeedVR2 model download incomplete in {} (missing required transformer/vae files)",
+            dest.display()
+        ));
+    }
+    eprintln!("[model] verified model files in {}", dest.display());
     Ok(dest)
 }
 
